@@ -58,21 +58,19 @@ jobs:
           extern "C" volatile uint32_t native_external_display_active __attribute__((weak_import));
           extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
           extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak_import));'''
-          new = '''extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak)) = nullptr;
+          new = '''extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) = nullptr;
           extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean_t no_local_timer,
-                                                                  boolean_t (*migrate_local_timers) (void)) __attribute__((weak)) = nullptr;
-          extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak)) = nullptr;
-          extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0;
-          extern "C" volatile uint32_t native_external_display_active __attribute__((weak)) = 0;
-          extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;
-          extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak));
+                                                                  boolean_t (*migrate_local_timers) (void)) = nullptr;
+          extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) = nullptr;
+          extern "C" volatile uint32_t native_legacy_panel_off = 0;
+          extern "C" volatile uint32_t native_external_display_active = 0;
+          extern "C" volatile uint32_t sheng_system_sleeping = 0;
           extern "C" bool sheng_sched_has_active_gpu_render (void) { return false; }
-          extern "C" void native_exit_trace (int pid, const char *name, int status) __attribute__((weak));
           extern "C" void native_exit_trace (int, const char *, int) {}
-          extern "C" volatile int native_gpu_addon_stage __attribute__((weak)) = 0;
-          extern "C" volatile int native_owner_root_accepted __attribute__((weak)) = 0;
-          extern "C" volatile int native_owner_root_mount_device __attribute__((weak)) = -1;
-          extern "C" __attribute__((used, weak)) const uint32_t unixnu_kernel_stack_shift = 15;'''
+          extern "C" volatile int native_gpu_addon_stage = 0;
+          extern "C" volatile int native_owner_root_accepted = 0;
+          extern "C" volatile int native_owner_root_mount_device = -1;
+          extern "C" __attribute__((used)) const uint32_t unixnu_kernel_stack_shift = 15;'''
           if old in txt:
               p.write_text(txt.replace(old, new, 1))
               print("Patched ArmCpu.cpp weak hooks successfully.")
