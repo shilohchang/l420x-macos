@@ -335,10 +335,12 @@ public:
             shadowIr[ir][reg + 1u] = static_cast<uint32_t>(value >> 32);
             return;
         }
+        // DWC3 write-64-hi-lo-quirk: write high 32-bit half first so 40-bit PAs (>4 GiB)
+        // never trigger DMA with a stale/zero high half (which causes USBSTS.HSE).
         volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
-        at[0] = static_cast<uint32_t>(value);
-        mmioBarrier();
         at[1] = static_cast<uint32_t>(value >> 32);
+        mmioBarrier();
+        at[0] = static_cast<uint32_t>(value);
         mmioBarrier();
     }
 };
@@ -419,6 +421,23 @@ extern "C" bool kirin_xhci_publish(void) {
         }
         if (nextOff == 0u) break;
         xecp += nextOff;
+    }
+
+    // Halt and reset the xHCI controller cleanly before handing it to AppleUSBXHCI,
+    // clearing any stale UEFI DMA rings/IRQs so AppleUSBXHCI sees HCH=1 and no HSE.
+    const uint32_t capLen = cap0 & 0xffu;
+    if (capLen >= 0x20u && capLen <= 0x100u && !(capLen & 3u)) {
+        volatile uint32_t *op = gXhciRegs.va + capLen / 4u;
+        op[0] = op[0] & ~((1u << 0) | (1u << 2)); // Clear R/S and INTE
+        mmioBarrier();
+        for (unsigned i = 0; i < 100u && !(op[1] & 1u); ++i) IOSleep(1);
+        op[0] = (1u << 1); // HCRST
+        mmioBarrier();
+        for (unsigned i = 0; i < 200u && ((op[0] & (1u << 1)) || (op[1] & (1u << 11))); ++i) IOSleep(1);
+        // Clear W1C status bits (HSE | EINT | PCD)
+        op[1] = (1u << 2) | (1u << 3) | (1u << 4);
+        mmioBarrier();
+        IOLog("l420x-usb: xHCI halt+reset done: cmd=0x%08x sts=0x%08x\n", op[0], op[1]);
     }
 
     KirinXhciNub *nub = OSTypeAlloc(KirinXhciNub);
