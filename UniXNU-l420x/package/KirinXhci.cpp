@@ -305,9 +305,31 @@ extern "C" bool kirin_xhci_publish(void) {
     }
     const uint32_t cap0 = gXhciRegs.va[0];
     const uint32_t hcs1 = gXhciRegs.va[1];
-    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x (slots=%u intrs=%u ports=%u)\n",
-          (unsigned long long)kXhciBase, cap0, hcs1,
+    const uint32_t hcc1 = gXhciRegs.va[0x10 / 4];
+    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x (slots=%u intrs=%u ports=%u)\n",
+          (unsigned long long)kXhciBase, cap0, hcs1, hcc1,
           hcs1 & 0xffu, (hcs1 >> 8) & 0x7ffu, (hcs1 >> 24) & 0xffu);
+
+    // Clear UEFI/BIOS Legacy Support ownership semaphore (USBLEGSUP bit 16) on ARM64
+    // where there is no x86 SMM handler to respond to OS Owned (bit 24).
+    uint32_t xecp = ((hcc1 >> 16) & 0xffffu) * 4u;
+    for (unsigned hop = 0; xecp != 0u && xecp + 8u <= kXhciSize && hop < 32u; ++hop) {
+        volatile uint32_t *ec = gXhciRegs.va + xecp / 4u;
+        const uint32_t val = ec[0];
+        const uint32_t capId = val & 0xffu;
+        const uint32_t nextOff = ((val >> 8) & 0xffu) * 4u;
+        if (capId == 1u) {
+            const uint32_t wanted = (val & ~(1u << 16)) | (1u << 24);
+            ec[0] = wanted;
+            mmioBarrier();
+            ec[1] = 0u; // Disable all legacy SMIs in USBLEGCTLSTS
+            mmioBarrier();
+            const uint32_t after = ec[0];
+            IOLog("l420x-usb: USBLEGSUP @+0x%x: 0x%08x -> 0x%08x\n", xecp, val, after);
+        }
+        if (nextOff == 0u) break;
+        xecp += nextOff;
+    }
 
     KirinXhciNub *nub = OSTypeAlloc(KirinXhciNub);
     IODeviceMemory *range = IODeviceMemory::withRange(kXhciBase, kXhciSize);
