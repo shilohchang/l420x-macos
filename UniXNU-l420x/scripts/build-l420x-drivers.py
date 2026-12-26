@@ -454,6 +454,28 @@ extern "C" void boot_progress_stage(const char *) {}
 extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) {return 0;}
 extern "C" uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) {return 0;}
 extern "C" volatile uint32_t native_ufs_dpu_state = 0;
+extern "C" bool native_dpu_ubwc_ready(void) {return false;}
+extern "C" bool native_dpu_ubwc_companion_matches(uint64_t,const IOMemoryDescriptor *,bool) {return false;}
+extern "C" int native_gpu_trace_enabled(void) {return 0;}
+extern "C" void native_gpu_trace_record(uint32_t,uint32_t,const uint64_t *,uint32_t) {}
+extern "C" uint64_t native_legacy_surface_plane_offset(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_stride(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_width(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_height(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_element(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_size(OSObject *,uint32_t) {return 0;}
+extern "C" OSObject *native_legacy_surface_copy_value(OSObject *,const char *,uint32_t *) {return nullptr;}
+extern "C" void native_soft_gpu_probe(void) {}
+extern "C" void opd2513_log_putc(char) {}
+extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t) {return kIOReturnUnsupported;}
+extern "C" IOReturn qcom_dsi_backlight_set_nits(int32_t) {return kIOReturnUnsupported;}
+extern "C" IOReturn sheng_backlight_set_level(int32_t) {return kIOReturnUnsupported;}
+extern "C" void sheng_display_standby_notify(bool) {}
+extern "C" void sheng_display_standby_wait_awake(void) {}
+extern "C" int sheng_dpu_vblank_register(void (*)(void *),void *) {return kIOReturnUnsupported;}
+extern "C" void sheng_dpu_vblank_arm(bool) {}
+extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {return 0;}
+extern "C" void sheng_gpu_note_display_wait(void) {}
 ''')
     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
 
