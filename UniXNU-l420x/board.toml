@@ -17,6 +17,10 @@ include = [
   "ArmCpu",
   "DarwinBoot",
   "XnuPrelink",
+  "GopFramebuffer",
+  "SoftwareAES",
+  "AppleKeyStoreState",
+  "RamBlock",
 ]
 
 [kernel]
@@ -29,7 +33,14 @@ archives = [
   "build-libpthread-kernel.py",
   "component:ArmDTPlatform",
   "component:ArmCpu",
+  "component:RamBlock",
+  "build-l420x-drivers.py",
 ]
+
+[kernel.embedded_components]
+GopFramebuffer = "build-l420x-drivers.py"
+SoftwareAES = "build-l420x-drivers.py"
+AppleKeyStoreState = "build-l420x-drivers.py"
 
 [device_tree]
 source = "device:dts/l420x.dts"
@@ -49,6 +60,13 @@ kernel_args = [
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
+  "offline-key-events=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "usb=1",
   "debug=0x14e",
   "keepsyms=1",
 ]
@@ -68,6 +86,10 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,A
 chip_id = "6050"
 unique_chip_id = "required"
 owned_memory_size = "0x100000000"
+
+[adt.chosen.u32]
+# Non-Apple Silicon has no hardware CTRR; tell ml_unsafe_kernel_text_init() CTRR is disabled.
+kernel-ctrr-to-be-enabled = 0
 
 [package]
 unixnu = "../UniXNU"
