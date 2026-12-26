@@ -16,6 +16,8 @@
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <vm/vm_map.h>
+#include <vm/memory_types.h>
 #include <pexpert/pexpert.h>
 
 extern "C" {
@@ -23,6 +25,8 @@ int armcpu_spi_attach(uint32_t intid, bool edge, void (*fn)(void *), void *arg, 
 int armcpu_spi_mask(uint32_t intid, bool masked);
 vm_offset_t phystokv(uint64_t pa);
 boolean_t pmap_valid_address(uint64_t pa);
+unsigned int pmap_cache_attributes(ppnum_t pn);
+void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr);
 }
 
 namespace {
@@ -89,20 +93,35 @@ static uint64_t gErstbaPa = 0;
 static uint64_t gEventRingPa = 0;
 static uint32_t gEventRingBytes = 0;
 
+static void makePageUncached(uint64_t pa, size_t len) {
+    if (!pa || !len || !pmap_valid_address(pa)) return;
+    const uint64_t pageSize = 16384ull;
+    const uint64_t first = pa & ~(pageSize - 1ull);
+    const uint64_t last  = (pa + len + pageSize - 1ull) & ~(pageSize - 1ull);
+    for (uint64_t p = first; p < last; p += pageSize) {
+        if (!pmap_valid_address(p)) continue;
+        const ppnum_t pn = static_cast<ppnum_t>(p >> 14);
+        if ((pmap_cache_attributes(pn) & VM_WIMG_MASK) != VM_WIMG_WCOMB) {
+            cacheCleanInvPa(p, pageSize);
+            pmap_set_cache_attributes(pn, VM_WIMG_WCOMB);
+        }
+    }
+}
+
 static void flushCoreRings(bool includeEventRing) {
     if (gDcbaaPa) {
-        cacheCleanPa(gDcbaaPa, 4096u);
+        makePageUncached(gDcbaaPa, 4096u);
         if (pmap_valid_address(gDcbaaPa)) {
             const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
             const uint64_t scratchArr = dcbaa[0];
             if (scratchArr && pmap_valid_address(scratchArr)) {
-                cacheCleanPa(scratchArr, 4096u);
+                makePageUncached(scratchArr, 4096u);
             }
         }
     }
-    if (gCrcrPa) cacheCleanPa(gCrcrPa, 16384u);
+    if (gCrcrPa) makePageUncached(gCrcrPa, 16384u);
     if (gErstbaPa) {
-        cacheCleanPa(gErstbaPa, 4096u);
+        makePageUncached(gErstbaPa, 4096u);
         if (pmap_valid_address(gErstbaPa)) {
             const uint32_t *erst = reinterpret_cast<const uint32_t *>(phystokv(gErstbaPa));
             const uint64_t erBase = static_cast<uint64_t>(erst[0]) | (static_cast<uint64_t>(erst[1]) << 32);
@@ -111,8 +130,7 @@ static void flushCoreRings(bool includeEventRing) {
                 gEventRingPa = erBase;
                 gEventRingBytes = erLen;
                 if (includeEventRing) {
-                    // Initial clean+invalidate before RUN so CPU zero-fill reaches DRAM and leaves cache.
-                    cacheCleanInvPa(erBase, erLen);
+                    makePageUncached(erBase, erLen);
                 }
             }
         }
@@ -358,8 +376,13 @@ public:
         if (slot == 0u && __atomic_fetch_add(&dbLogCount, 1u, __ATOMIC_RELAXED) < 3u && gCrcrPa && pmap_valid_address(gCrcrPa)) {
             const uint32_t *trb = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
             const volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
-            IOLog("l420x-usb: DB0 rc=0x%x cmd0=%08x/%08x/%08x/%08x sts=0x%08x irqs=%u\n",
-                  (unsigned)result, trb[0], trb[1], trb[2], trb[3], op[1], gIrqCount);
+            uint32_t e0 = 0, e1 = 0, e2 = 0, e3 = 0;
+            if (gEventRingPa && pmap_valid_address(gEventRingPa)) {
+                const uint32_t *ev = reinterpret_cast<const uint32_t *>(phystokv(gEventRingPa));
+                e0 = ev[0]; e1 = ev[1]; e2 = ev[2]; e3 = ev[3];
+            }
+            IOLog("l420x-usb: DB0 rc=0x%x cmd0=%08x/%08x ev0=%08x/%08x/%08x/%08x sts=0x%08x irqs=%u\n",
+                  (unsigned)result, trb[2], trb[3], e0, e1, e2, e3, op[1], gIrqCount);
         }
         return result;
     }
