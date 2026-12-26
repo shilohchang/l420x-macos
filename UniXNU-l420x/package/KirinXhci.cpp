@@ -86,7 +86,9 @@ struct MmioMap {
 static MmioMap gXhciRegs;
 static volatile uint32_t gIrqCount = 0;
 static uint32_t gCapLen = 0x20u;
-static uint32_t gRtsOff = 0x440u; // cached RTSOFF from capability register +0x18
+static uint32_t gDbOff  = 0x480u; // real hardware DBOFF from capability register +0x14
+static uint32_t gRtsOff = 0x440u; // real hardware RTSOFF from capability register +0x18
+constexpr uint32_t kVirtDbOff = 0x1000u; // non-overlapping virtual DBOFF advertised to AppleUSBXHCI
 static uint64_t gDcbaaPa = 0;
 static uint64_t gCrcrPa  = 0;
 static uint64_t gErstbaPa = 0;
@@ -396,6 +398,10 @@ public:
         if (shadowSlot(base, offset, rel, ir, reg)) {
             return shadowIr[ir][reg];
         }
+        // Redirect virtual Doorbell reads (0x1000..0x13FF) to real hardware DBOFF (0x480).
+        if (rel >= kVirtDbOff && rel < kVirtDbOff + 0x400u && gXhciRegs.va) {
+            return gXhciRegs.va[(gDbOff + (rel - kVirtDbOff)) / 4u];
+        }
         volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
         uint32_t val = *at;
         // Kirin 9000C DWC3 hardware has MaxIntrs=1, but AppleUSBXHCI::start() requires >= 3.
@@ -405,6 +411,9 @@ public:
             if (intrs < 3u) {
                 val = (val & ~(0x7ffu << 8)) | (3u << 8);
             }
+        } else if (rel == 0x14u) {
+            // Relocate DBOFF away from gRtsOff+0x40 (0x480) so virtual ir1/ir2 shadow never collides with Doorbells!
+            val = kVirtDbOff;
         }
         return val;
     }
@@ -426,6 +435,12 @@ public:
         uint32_t rel = 0, ir = 0, reg = 0;
         if (shadowSlot(base, offset, rel, ir, reg)) {
             shadowIr[ir][reg] = value;
+            return;
+        }
+        // Redirect virtual Doorbell writes (0x1000..0x13FF) to real hardware DBOFF (0x480)!
+        if (rel >= kVirtDbOff && rel < kVirtDbOff + 0x400u && gXhciRegs.va) {
+            gXhciRegs.va[(gDbOff + (rel - kVirtDbOff)) / 4u] = value;
+            mmioBarrier();
             return;
         }
         if (rel == gCapLen && (value & 1u)) {
@@ -527,9 +542,10 @@ extern "C" bool kirin_xhci_publish(void) {
     const uint32_t hcs1 = gXhciRegs.va[1];
     const uint32_t hcc1 = gXhciRegs.va[0x10 / 4];
     gCapLen = cap0 & 0xffu;
+    gDbOff  = gXhciRegs.va[0x14 / 4] & ~0x3u;
     gRtsOff = gXhciRegs.va[0x18 / 4] & ~0x1fu;
-    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x rtsoff=0x%x (slots=%u intrs=%u ports=%u)\n",
-          (unsigned long long)kXhciBase, cap0, hcs1, hcc1, gRtsOff,
+    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x dboff=0x%x rtsoff=0x%x (slots=%u intrs=%u ports=%u)\n",
+          (unsigned long long)kXhciBase, cap0, hcs1, hcc1, gDbOff, gRtsOff,
           hcs1 & 0xffu, (hcs1 >> 8) & 0x7ffu, (hcs1 >> 24) & 0xffu);
 
     // Clear UEFI/BIOS Legacy Support ownership semaphore (USBLEGSUP bit 16) on ARM64
