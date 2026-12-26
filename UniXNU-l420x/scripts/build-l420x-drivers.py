@@ -476,6 +476,22 @@ extern "C" int sheng_dpu_vblank_register(void (*)(void *),void *) {return kIORet
 extern "C" void sheng_dpu_vblank_arm(bool) {}
 extern "C" uint64_t sheng_dpu_vblank_last_abs(void) {return 0;}
 extern "C" void sheng_gpu_note_display_wait(void) {}
+extern "C" void minimal_appleacm_probe(void) {}
+extern "C" bool native_adreno_both_rings_fences(uint32_t *,uint32_t *,uint32_t *,uint32_t *) {return false;}
+extern "C" bool native_adreno_fences(uint32_t *,uint32_t *) {return false;}
+extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) {return false;}
+extern "C" bool native_adreno_surface_fence(uint64_t,uint64_t,uint64_t,void *) {return false;}
+extern "C" void native_adreno_register_display_wake(void (*)(void *),void *) {}
+extern "C" void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) {}
+extern "C" void native_adreno_disarm_display_watch(void) {}
+extern "C" bool native_adreno_ring_done_lockfree(uint32_t [2],uint32_t *) {return false;}
+extern "C" void native_adreno_scanout_released(void) {}
+extern "C" int native_aks_per_user_not_found(void) {return 0;}
+extern "C" int native_aks_soft_screen_lock(void) {return 1;}
+extern "C" void native_aks_call_detail(uint32_t,uint32_t,uint64_t,int32_t) {}
+extern "C" void native_dpu_set_scanout_slot(unsigned,uint64_t) {}
+extern "C" bool native_dpu_retain_ubwc_companion(uint64_t,IOMemoryDescriptor **,uint32_t *,uint32_t *,uint32_t *) {return false;}
+extern "C" bool native_dpu_query_ubwc_surface(uint64_t,uint32_t *,uint32_t *,uint32_t *,uint32_t *) {return false;}
 ''')
     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
 
