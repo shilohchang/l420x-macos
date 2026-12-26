@@ -42,10 +42,12 @@ jobs:
             drivers/DarwinBoot \
             kits/XnuPrelink
 
-      - name: Patch ArmCpu weak board hooks for non-sheng targets
+      - name: Patch ArmCpu weak hooks & remove sheng-only PMGR hunk
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
+          # 1. Make ArmCpu board sleep/idle hooks weak definitions for non-sheng targets
           p = Path("UniXNU/drivers/ArmCpu/ArmCpu.cpp")
           txt = p.read_text()
           old = '''extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak_import));
@@ -68,8 +70,27 @@ jobs:
           if old in txt:
               p.write_text(txt.replace(old, new, 1))
               print("Patched ArmCpu.cpp weak hooks successfully.")
+
+          # 2. Strip the sheng-only XNU_SHENG_PMGR hunk from zzz-boot-progress.patch
+          bp = Path("UniXNU/patches/xnu-12377/zzz-boot-progress.patch")
+          btxt = bp.read_text()
+          hunk = (
+              "@@ -778,7 +780,9 @@ bsd_init(void)\n"
+              " \n"
+              " #if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR\n"
+              " \textern void sheng_pmgr_run(void);\n"
+              "+\tboot_progress_stage(\"original PMGR nub start\");\n"
+              " \tsheng_pmgr_run();\n"
+              "+\tboot_progress_stage(\"original PMGR nub returned\");\n"
+              " #endif\n"
+              " \n"
+              " \t/*\n"
+          )
+          if hunk in btxt:
+              bp.write_text(btxt.replace(hunk, "", 1))
+              print("Removed XNU_SHENG_PMGR hunk from zzz-boot-progress.patch.")
           else:
-              print("Warning: ArmCpu.cpp hook block not matched; continuing as-is.")
+              raise SystemExit("Failed to find XNU_SHENG_PMGR hunk in zzz-boot-progress.patch")
           PY
 
       - name: Setup Python 3.13
