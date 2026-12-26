@@ -568,11 +568,7 @@ public:
     xhci_raw = xhci_o.read_bytes()
     xhci_found = object_symbols(xhci_raw)
     xhci_bindings = {n: int(v, 16) + slide for n, v in xhci_abi['bindings'].items()}
-    xhci_vt = '__ZTVN12_GLOBAL__N_19KirinXhciE'
-    # Find actual mangled vtable name for KirinXhci (anonymous namespace or top-level)
-    vt_matches = [n for n, _, _ in xhci_found if n.startswith('__ZTV') and '9KirinXhci' in n]
-    require(len(vt_matches) == 1, f'Expected 1 KirinXhci vtable, found {vt_matches}')
-    xhci_vt = vt_matches[0]
+    xhci_vt = '__ZTV9KirinXhci'
     xhci_entries = object_vtable(xhci_raw, xhci_found, xhci_vt, len(xhci_slots))
     require(all(xhci_entries), f'{xhci_vt}: expected {len(xhci_slots)} AppleUSBXHCI entries')
     for i, (name, word) in enumerate(xhci_entries):
