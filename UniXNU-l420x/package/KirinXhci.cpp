@@ -148,9 +148,11 @@ class KirinXhci : public AppleUSBXHCI {
     static bool shadowSlot(void *base, uint32_t offset, uint32_t &relOut, uint32_t &irIdx, uint32_t &regIdx) {
         const uintptr_t addr = reinterpret_cast<uintptr_t>(base) + offset;
         const uintptr_t va0 = reinterpret_cast<uintptr_t>(gXhciRegs.va);
+        // AppleUSBXHCI maps its own 16 KiB-aligned VA for 0xEFC00000; all Cap/Op/Rt/ExtCap regs
+        // live within the first 16 KiB page (0x0000..0x3FFF), so masking with 0x3FFF is exact.
         const uint32_t rel = (va0 && addr >= va0 && addr < va0 + kXhciSize)
             ? static_cast<uint32_t>(addr - va0)
-            : static_cast<uint32_t>(addr & 0x7fffu);
+            : static_cast<uint32_t>(addr & 0x3fffu);
         relOut = rel;
         if (gRtsOff >= 0x20u && rel >= gRtsOff + 0x40u && rel < gRtsOff + 0x80u) {
             const uint32_t delta = rel - (gRtsOff + 0x40u);
@@ -359,6 +361,30 @@ static void attachNubPower(IOService *nub) {
     nub->changePowerStateTo(1);
 }
 
+static void usbEnumMonitor(void *, wait_result_t) {
+    for (unsigned round = 0; round < 5; ++round) {
+        IOSleep(3000);
+        OSDictionary *match = IOService::serviceMatching("IOUSBHostDevice");
+        OSIterator *it = match ? IOService::getMatchingServices(match) : nullptr;
+        uint32_t count = 0;
+        while (OSObject *obj = it ? it->getNextObject() : nullptr) {
+            ++count;
+            IORegistryEntry *e = OSDynamicCast(IORegistryEntry, obj);
+            OSNumber *vid = e ? OSDynamicCast(OSNumber, e->getProperty("idVendor")) : nullptr;
+            OSNumber *pid = e ? OSDynamicCast(OSNumber, e->getProperty("idProduct")) : nullptr;
+            if (vid && pid) {
+                IOLog("l420x-usb: device #%u vid=0x%04x pid=0x%04x (%s)\n",
+                      count, (unsigned)vid->unsigned32BitValue(), (unsigned)pid->unsigned32BitValue(),
+                      e->getName() ? e->getName() : "?");
+            }
+        }
+        IOLog("l420x-usb: monitor round=%u devices=%u irqs=%u\n", round, count, gIrqCount);
+        OSSafeReleaseNULL(it);
+        OSSafeReleaseNULL(match);
+    }
+    thread_terminate(current_thread());
+}
+
 } // namespace
 
 extern "C" bool kirin_xhci_publish(void) {
@@ -429,6 +455,10 @@ extern "C" bool kirin_xhci_publish(void) {
                     }
                     IOLog("l420x-usb: KirinXhci started! powerState=%lu irqs=%u\n",
                           host->getPowerState(), gIrqCount);
+                    thread_t mon = nullptr;
+                    if (kernel_thread_start(usbEnumMonitor, nullptr, &mon) == KERN_SUCCESS) {
+                        thread_deallocate(mon);
+                    }
                 }
             }
             OSSafeReleaseNULL(host);
