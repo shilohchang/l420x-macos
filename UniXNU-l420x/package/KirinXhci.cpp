@@ -46,6 +46,7 @@ struct MmioMap {
 
 static MmioMap gXhciRegs;
 static volatile uint32_t gIrqCount = 0;
+static uint32_t gRtsOff = 0x440u; // cached RTSOFF from capability register +0x18
 
 static bool mapXhciRegs() {
     if (gXhciRegs.va) return true;
@@ -142,6 +143,24 @@ OSDefineMetaClassAndStructors(KirinXhciNub, IOService)
 
 class KirinXhci : public AppleUSBXHCI {
     OSDeclareDefaultStructors(KirinXhci)
+    uint32_t shadowIr[2][8] = {};
+
+    static bool shadowSlot(void *base, uint32_t offset, uint32_t &relOut, uint32_t &irIdx, uint32_t &regIdx) {
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(base) + offset;
+        const uintptr_t va0 = reinterpret_cast<uintptr_t>(gXhciRegs.va);
+        const uint32_t rel = (va0 && addr >= va0 && addr < va0 + kXhciSize)
+            ? static_cast<uint32_t>(addr - va0)
+            : static_cast<uint32_t>(addr & 0x7fffu);
+        relOut = rel;
+        if (gRtsOff >= 0x20u && rel >= gRtsOff + 0x40u && rel < gRtsOff + 0x80u) {
+            const uint32_t delta = rel - (gRtsOff + 0x40u);
+            irIdx = delta / 0x20u;
+            regIdx = (delta & 0x1fu) / 4u;
+            return true;
+        }
+        return false;
+    }
+
 #if defined(KIRIN_XHCI_HAS_INTR_HOOKS)
     IOTimerEventSource *secondaryTimer = nullptr;
     IOFilterInterruptEventSource *secondaryIsoSource = nullptr;
@@ -263,13 +282,57 @@ public:
 
     uint32_t XHCI_DESIRED_POWER() override { return 3; }
 
+#if defined(XHCI_READ32)
+    uint32_t XHCI_READ32(void *base, uint32_t offset) override {
+        uint32_t rel = 0, ir = 0, reg = 0;
+        if (shadowSlot(base, offset, rel, ir, reg)) {
+            return shadowIr[ir][reg];
+        }
+        volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
+        uint32_t val = *at;
+        // Kirin 9000C DWC3 hardware has MaxIntrs=1, but AppleUSBXHCI::start() requires >= 3.
+        // Advertise 3 interrupters; ir1/ir2 are shadowed and DWC3 delivers all events on ir0.
+        if (rel == 0x4u) {
+            const uint32_t intrs = (val >> 8) & 0x7ffu;
+            if (intrs < 3u) {
+                val = (val & ~(0x7ffu << 8)) | (3u << 8);
+            }
+        }
+        return val;
+    }
+#endif
+
     uint64_t XHCI_READ64(void *base, uint32_t offset) override {
+        uint32_t rel = 0, ir = 0, reg = 0;
+        if (shadowSlot(base, offset, rel, ir, reg) && reg < 7u) {
+            return static_cast<uint64_t>(shadowIr[ir][reg]) |
+                   (static_cast<uint64_t>(shadowIr[ir][reg + 1u]) << 32);
+        }
         volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
         const uint64_t low = at[0];
         return low | (static_cast<uint64_t>(at[1]) << 32);
     }
 
+#if defined(XHCI_WRITE32)
+    void XHCI_WRITE32(void *base, uint32_t offset, uint32_t value) override {
+        uint32_t rel = 0, ir = 0, reg = 0;
+        if (shadowSlot(base, offset, rel, ir, reg)) {
+            shadowIr[ir][reg] = value;
+            return;
+        }
+        volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
+        *at = value;
+        mmioBarrier();
+    }
+#endif
+
     void XHCI_WRITE64(void *base, uint32_t offset, uint64_t value) override {
+        uint32_t rel = 0, ir = 0, reg = 0;
+        if (shadowSlot(base, offset, rel, ir, reg) && reg < 7u) {
+            shadowIr[ir][reg] = static_cast<uint32_t>(value);
+            shadowIr[ir][reg + 1u] = static_cast<uint32_t>(value >> 32);
+            return;
+        }
         volatile uint32_t *at = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
         at[0] = static_cast<uint32_t>(value);
         mmioBarrier();
@@ -306,8 +369,9 @@ extern "C" bool kirin_xhci_publish(void) {
     const uint32_t cap0 = gXhciRegs.va[0];
     const uint32_t hcs1 = gXhciRegs.va[1];
     const uint32_t hcc1 = gXhciRegs.va[0x10 / 4];
-    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x (slots=%u intrs=%u ports=%u)\n",
-          (unsigned long long)kXhciBase, cap0, hcs1, hcc1,
+    gRtsOff = gXhciRegs.va[0x18 / 4] & ~0x1fu;
+    IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x rtsoff=0x%x (slots=%u intrs=%u ports=%u)\n",
+          (unsigned long long)kXhciBase, cap0, hcs1, hcc1, gRtsOff,
           hcs1 & 0xffu, (hcs1 >> 8) & 0x7ffu, (hcs1 >> 24) & 0xffu);
 
     // Clear UEFI/BIOS Legacy Support ownership semaphore (USBLEGSUP bit 16) on ARM64
