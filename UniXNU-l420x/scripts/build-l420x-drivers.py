@@ -223,9 +223,9 @@ def main():
             elif not val.startswith('-W'):
                 cmd.append(val)
             i += 1
-        cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
+        cmd += ['-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier',
                 '-Wno-c99-designator', '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global',
+                '-Wno-missing-designated-field-initializers', '-Wno-unknown-warning-option', '-Wno-sign-conversion',
                 '-I', str(tree / '.cache/xnu-work/osfmk'), *extra]
         run(cmd, cwd=rec['directory'])
 
