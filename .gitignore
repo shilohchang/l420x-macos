@@ -1,0 +1,15 @@
+# Upstream UniXNU checkout (cloned automatically in CI)
+UniXNU/
+UniXNU-kirin9000c-common/
+
+# Large binaries and local build outputs
+l420x_hwinfo.tar.gz
+usb_stage/
+out/
+*.dtb
+*.adt
+*.macho
+*.img
+*.dmg
+*.ipsw
+unixnu.lock

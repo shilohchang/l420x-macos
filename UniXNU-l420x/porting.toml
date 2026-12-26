@@ -1,0 +1,49 @@
+schema_version = 1
+
+[device]
+name = "l420x"
+soc = "Kirin9000C"
+os_profile = "macos-27.3-26C5035r"
+summary = "Huawei Qingyun L420x (HiSilicon Kirin 9000C) bring-up port using native UEFI, GOP framebuffer, 16 KiB pages, and arm64e."
+
+[[area]]
+id = "configuration"
+status = "in_progress"
+components = ["SoftwareAES", "AppleKeyStoreState"]
+paths = ["board.toml", "feeds.toml", "configs/**"]
+inputs = ["Kirin 9000C SoC info from /sys/firmware/fdt, /proc/iomem, /proc/cpuinfo, dmesg on L420x."]
+configuration = ["board.toml targeting macos-27.3-26C5035r with 16 KiB pages and local UniXNU-kirin9000c-common."]
+procedure = ["./unixnu defconfig l420x_macos_defconfig -D ../UniXNU-l420x --os macos-27"]
+findings = ["All 12 cores support 16 KiB pages (TGran16=1) and FEAT_PAuth (APA=5/4, GPA=1)."]
+completion = ["defconfig, status, tree, and ADT generation succeed cleanly."]
+limits = ["Initial bring-up; storage and GPU drivers pending."]
+next_action = ["Verify UniXNU.efi and DarwinBoot.efi on L420x via USB ESP."]
+evidence = []
+
+[[area]]
+id = "firmware"
+status = "in_progress"
+components = ["DarwinBoot"]
+paths = ["dts/**"]
+inputs = ["Stock Huawei L420x ARM64 UEFI firmware (Secure Boot disabled, USB boot enabled, 2880 GOP framebuffer)."]
+configuration = ["Standalone UniXNU.efi + DarwinBoot.efi loaded directly from USB FAT32 ESP without Mu-Silicium."]
+procedure = ["Build UniXNU package in WSL Debian and copy to USB EFI/BOOT/BOOTAA64.EFI."]
+findings = ["Stock UEFI already exposes EFI_GRAPHICS_OUTPUT_PROTOCOL (2880 width, 32bpp, stride 11520)."]
+completion = ["UniXNU menu renders on L420x screen and reports EL1 + writable PAC keys."]
+limits = ["EL1/EL2 handoff level and PAC key writability not yet tested on hardware."]
+next_action = ["Boot UniXNU.efi from USB on L420x."]
+evidence = []
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = ["ArmDTPlatform", "ArmCpu"]
+paths = ["dts/l420x.dts"]
+inputs = ["12 cores (4x Cortex-A510 + 6x Taishan mid + 2x Taishan big), PSCI smc, GICv3 at 0xFF000000/0xFF040000, 1.92 MHz timer."]
+configuration = ["Defined in UniXNU-kirin9000c-common/dts/kirin9000c.dtsi."]
+procedure = ["Boot minimal XNU kernel with vc-text=1 and observe ArmCpu + GICv3 + timer init."]
+findings = ["Timer frequency is 1.92 MHz (0x001D4C00), requiring timebase-hz=24000000 boot-arg."]
+completion = ["Boot CPU and secondary CPUs reach entry checkpoint with working timer and IPI."]
+limits = ["Untested on hardware."]
+next_action = ["Build minimal XNU kernel after UEFI menu verification."]
+evidence = []

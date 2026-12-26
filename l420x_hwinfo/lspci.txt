@@ -1,0 +1,50 @@
+0000:00:00.0 PCI bridge [0604]: Huawei Technologies Co., Ltd. Device [19e5:36b1] (rev 01) (prog-if 00 [Normal decode])
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR+ FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 222
+	Region 0: Memory at ea200000 (32-bit, non-prefetchable) [size=256]
+	Bus: primary=00, secondary=01, subordinate=ff, sec-latency=0
+	Memory behind bridge: ea100000-ea1fffff
+	Secondary status: 66MHz- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- <SERR- <PERR-
+	BridgeCtl: Parity- SERR+ NoISA- VGA- MAbort- >Reset- FastB2B-
+		PriDiscTmr- SecDiscTmr- DiscTmrStat- DiscTmrSERREn-
+	Capabilities: <access denied>
+	Kernel driver in use: pcieport
+
+0000:01:00.0 Ethernet controller [0200]: Motorcomm Microelectronics. YT6801 Gigabit Ethernet Controller [1f0a:6801] (rev 01)
+	Subsystem: Device [2066:9806]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 82
+	Region 0: Memory at ea100000 (64-bit, non-prefetchable) [size=16K]
+	Region 4: I/O ports at <unassigned> [disabled]
+	Capabilities: <access denied>
+	Kernel driver in use: yt6801
+
+0001:00:00.0 PCI bridge [0604]: Huawei Technologies Co., Ltd. Device [19e5:36b0] (rev 01) (prog-if 00 [Normal decode])
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR+ FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 251
+	Region 0: Memory at f8500000 (32-bit, non-prefetchable) [size=256]
+	Bus: primary=00, secondary=01, subordinate=ff, sec-latency=0
+	Memory behind bridge: f8800000-f93fffff
+	Secondary status: 66MHz- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- <SERR- <PERR-
+	BridgeCtl: Parity- SERR+ NoISA- VGA- MAbort- >Reset- FastB2B-
+		PriDiscTmr- SecDiscTmr- DiscTmrStat- DiscTmrSERREn-
+	Capabilities: <access denied>
+	Kernel driver in use: pcieport
+
+0001:01:00.0 Network controller [0280]: Huawei Technologies Co., Ltd. Device [19e5:1105] (rev 02)
+	Subsystem: Huawei Technologies Co., Ltd. Device [19e5:0000]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx-
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 73
+	Region 0: Memory at f8800000 (64-bit, non-prefetchable) [size=8M]
+	Region 2: Memory at f9000000 (64-bit, non-prefetchable) [size=16K]
+	Capabilities: <access denied>
+	Kernel driver in use: hi110x_pci
+

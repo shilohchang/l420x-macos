@@ -1,0 +1,16 @@
+schema_version = 2
+
+[soc]
+name = "Kirin9000C"
+description = "HiSilicon Kirin 9000C (12-thread: 4x Cortex-A510 + 3x2 SMT Taishan V120 + 1x2 SMT Taishan V120, ARM GICv3, 1.92 MHz arch timer, DWC3 USB)"
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "SoftwareAES",
+  "AppleKeyStoreState",
+  "XnuPrelink",
+]

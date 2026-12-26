@@ -1,0 +1,132 @@
+           CPU0       CPU1       CPU2       CPU3       CPU4       CPU5       CPU6       CPU7       CPU8       CPU9       CPU10      CPU11      
+ 17:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  25 Level     vgic
+ 19:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  30 Level     kvm guest ptimer
+ 20:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  27 Level     kvm guest vtimer
+ 21:       7223       3627       4070       4014      15510       6324       6261       5297       6058       5445      20004      45302     GICv3  26 Level     arch_timer
+ 22:        178        777        626        293         25        306        278        173        277        128        271         21     GICv3  96 Level     timer
+ 23:         12          0          0          0          0          0          0          0          0          0          0          0     GICv3 388 Level     ff88b000.i2c
+ 24:        276          0          0          0          0          0          0          0          0          0          0          0     GICv3 389 Level     ff88c000.i2c
+ 25:        768          0          0          0          0          0          0          0          0          0          0          0     GICv3 390 Level     ff88d000.i2c
+ 26:         84          0          0          0          0          0          0          0          0          0          0          0     GICv3 391 Level     ff88e000.i2c
+ 27:        116          0          0          0          0          0          0          0          0          0          0          0     GICv3 392 Level     ff88f000.i2c
+ 29:          0        241          0          0          0          0          0          0          0          0          0          0     GICv3 428 Level   
+ 32:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 413 Level     ff889000.spi
+ 33:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 412 Level     fb21f000.spi
+ 34:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  85 Level     fb215000.spi
+ 35:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 707 Level     ff88a000.spi
+ 51:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 209 Level     arm-smmu-v3-combined-irq
+ 52:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 232 Level     arm-smmu-v3-combined-irq
+ 53:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 264 Level     arm-smmu-v3-combined-irq
+ 54:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 148 Level     arm-smmu-v3-combined-irq
+ 56:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 184 Level     mmc2
+ 57:        224          0          0          0          0          0          0          0          0          0          0          0     GICv3 166 Level     ufshcd_ufs_intr_hub_irq
+ 58:        290          0          0          0          0          0          0          0          0          0          0          0     GICv3 152 Level     ufshcd_hufs_core0_irq
+ 59:          0        261          0          0          0          0          0          0          0          0          0          0     GICv3 153 Level     ufshcd_hufs_core1_irq
+ 60:          0          0      43092          0          0          0          0          0          0          0          0          0     GICv3 154 Level     ufshcd_hufs_core2_irq
+ 61:          0          0          0      39087          0          0          0          0          0          0          0          0     GICv3 155 Level     ufshcd_hufs_core3_irq
+ 62:          0          0          0          0       1424          0          0          0          0          0          0          0     GICv3 156 Level     ufshcd_hufs_core4_irq
+ 63:          0          0          0          0          0          0        961          0          0          0          0          0     GICv3 157 Level     ufshcd_hufs_core5_irq
+ 64:          0          0          0          0          0          0          0          0        152          0          0          0     GICv3 158 Level     ufshcd_hufs_core6_irq
+ 65:          0          0          0          0          0          0          0          0          0          0        305          0     GICv3 159 Level     ufshcd_hufs_core7_irq
+ 66:         16          0          0          0          0          0          0          0          0          0          0          0     GICv3 469 Level     mailbox-22
+ 67:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 471 Level     ao-mailbox-0
+ 68:      12056          0          0          0          0          0          0          0          0          0          0          0     GICv3 176 Level     irq_dp_4
+ 73:        282          0          0          0          0          0          0          0          0          0          0          0     GICv3 125 Level     hisi_edma_intx
+ 77:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 124 Edge      pcie-linkdown
+ 78:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 164 Edge      pcie-axi-timeout
+ 81:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 129 Edge      pcie-phy-irq
+ 86:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 135 Edge      pcie-linkdown
+ 87:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 165 Edge      pcie-axi-timeout
+ 90:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 140 Edge      pcie-phy-irq
+ 98:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 583 Level     e9fc0000.hvgr
+ 99:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 584 Level     e9fc0000.hvgr
+100:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 585 Level     e9fc0000.hvgr
+101:        412          0          0          0          0          0          0          0          0          0          0          0     GICv3 659 Level     e9fc0000.hvgr
+102:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 660 Level     e9fc0000.hvgr
+109:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 442 Level     dfx_sec_qic
+110:          1          0          0          0          0          0          0          0          0          0          0          0     GICv3 384 Level     peri-dma64
+111:          1          0          0          0          0          0          0          0          0          0          0          0     GICv3 354 Level     tc_ns_client
+116:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 248 Level     npu-mailbox-0
+120:          2          1          1          1         22         17         18         12         15         13         46         41     GICv3  23 Level     arm-pmu
+121:          1          0          0          0          0          0          0          0          0          0          0          0     GICv3 312 Level     hisi_namtso_pmu
+124:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  36 Level     asp_dma_irq
+125:        402          0          0          0          0          0          0          0          0          0          0          0     GICv3 472 Level     mailbox-0
+126:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 473 Level     mailbox-1
+127:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 474 Level     mailbox-2
+128:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 475 Level     mailbox-3
+129:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 476 Level     mailbox-4
+130:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 477 Level     mailbox-5
+131:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 478 Level     mailbox-6
+132:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 480 Level     mailbox-8
+133:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 481 Level     mailbox-9
+134:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 482 Level     mailbox-10
+135:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 495 Level     ao-mailbox-1
+136:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 250 Level     npu-mailbox-4
+137:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 251 Level     npu-mailbox-5
+138:          0          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio  14 Level     pmic-sid4-irq
+140:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid4-chip-irq   1 Edge    -vendor    pmu-ocp-irq
+171:          0          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio  13 Level     pmic-sid9-irq
+172:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   0 Edge    -vendor    pmic-otmp-irq
+173:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   1 Edge    -vendor    hiusb_in_interrupt
+174:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   2 Edge    -vendor    hiusb_in_interrupt
+175:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   3 Edge    -vendor    vendor-pmu-rtc
+176:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   4 Edge    -vendor    hold 6s
+179:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   7 Edge    -vendor    down
+180:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq   8 Edge    -vendor    pmu-ocp-irq
+196:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq  24 Edge    -vendor    vol-up-up
+197:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq  25 Edge    -vendor    vol-up-down
+198:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq  26 Edge    -vendor    vol-down-up
+199:          0          0          0          0          0          0          0          0          0          0          0          0  pmu-sid9-chip-irq  27 Edge    -vendor    vol-down-down
+212:          2          0          0          0          0          0          0          0          0          0          0          0  ff802000.gpio  20 Edge      gpio_interrupt
+213:          0          0          0          0          0          0          0          0          0          0          0          0  fb22a000.gpio  22 Edge      bridge_hpd_irq
+214:          1          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio   4 Level     hid-over-i2c
+215:          1          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio   8 Edge      hid-over-i2c
+216:          8          0          0          0          0          0          0          0          0          0          0          0  fb22a000.gpio  21 Edge      fingerprint
+217:          0          0          0          0          0          0          0          0          0          0          0          0  fb22a000.gpio  28 Edge      echub-lid
+218:        158          0          0          0          0          0          0          0          0          0          0          0     GICv3 172 Level     xhci-hcd:usb1
+219:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3  88 Level     vendor-soc-rtc
+220:          0          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio  18 Edge      dp_gpio_hpd
+221:          0          0          0          0          0          0          0          0          0          0          0          0  ff806000.gpio   6 Edge      hdmi_bridge
+222:          0          0          0          0          0          0          0          0          0          0          0          0   PCI-MSI   0 Edge      PCIe PME, aerdrv
+223:          0          0          0          0        128          0          0          0          0          0          0          0   PCI-MSI 524288 Edge      enp1s0-ch0-Rx-0
+224:          0          0          0          0         96          0          0          0          0          0          0          0   PCI-MSI 524289 Edge      enp1s0-ch1-Rx-1
+225:          0          0          0          0        105          0          0          0          0          0          0          0   PCI-MSI 524290 Edge      enp1s0-ch2-Rx-2
+226:          0          0          0          0        352          0          0          0          0          0          0          0   PCI-MSI 524291 Edge      enp1s0-ch3-Rx-3
+227:          0          0          0          0        742          0          0          0          0          0          0          0   PCI-MSI 524292 Edge      enp1s0-ch0-Tx-0
+228:          0          0          0          0          2          0          0          0          0          0          0          0   PCI-MSI 524293 Edge      enp1s0-misc
+229:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 297 Level     cpu-little0
+230:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 282 Level     cpu-little0
+231:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 298 Level     cpu-little1
+232:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 283 Level     cpu-little1
+233:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 299 Level     cpu-little2
+234:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 284 Level     cpu-little2
+235:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 300 Level     cpu-little3
+236:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 285 Level     cpu-little3
+237:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 301 Level     share_smt0
+238:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 286 Level     share_smt0
+239:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 303 Level     share_smt1
+240:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 288 Level     share_smt1
+241:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 305 Level     share_smt2
+242:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 290 Level     share_smt2
+243:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 307 Level     share_smt3
+244:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 292 Level     share_smt3
+245:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 309 Level     share_l20
+246:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 294 Level     share_l20
+247:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 310 Level     share_l21
+248:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 295 Level     share_l21
+249:          0          0          0          0          0          0          0          0          0          0          0          0     GICv3 311 Level     share_l30
+250:          0          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio   1 Edge      hwcxext_mbhc_plug_detect
+251:          0          0          0          0          0          0          0          0          0          0          0          0   PCI-MSI 134217728 Edge      PCIe PME, aerdrv
+252:         13          0          0          0          0          0          0          0          0          0          0          0  fb232000.gpio  15 Edge      wlan_wake_host
+253:          5          0          0          0          0          0          0          0          0          0          0          0  fb22a000.gpio  12 Edge      bfgx_wake_host
+IPI0:     13075      10768       6477       4550      23164      13476      14778      11186      13067       9864      46701      38370       Rescheduling interrupts
+IPI1:      6165        393        475        333       5506       6485       4368       4777       3965       4246      18379      48452       Function call interrupts
+IPI2:         0          0          0          0          0          0          0          0          0          0          0          0       CPU stop interrupts
+IPI3:         4         57         43         13          2         65         34         58         76         75          7          4       Timer broadcast interrupts
+IPI4:      4055       2357       2958       2110      10195       5719       6931       5379       4823       4199      16865      14953       IRQ work interrupts
+IPI5:         0          0          0          0          0          0          0          0          0          0          0          0       Secure RPMB
+IPI6:         0          0          0          0          0          0          0          0          0          0          0          0       DFX MNTN Inform
+IPI7:         0          0          0          0          0          0          0          0          0          0          0          0       CPU stop (for crash dump) interrupts
+IPI8:         0          0          0          0          0          0          0          0          0          0          0          0       CPU wake-up interrupts
+IPI9:         0          0          0          0          0          0          0          0          0          0          0          0       HKIP HHEE information
+Err:          0

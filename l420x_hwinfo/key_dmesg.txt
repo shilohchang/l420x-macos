@@ -1,0 +1,42 @@
+[   18.694061] [pid:1,cpu11,swapper/0,6]Serial: UART V500 driver
+[   18.696166] [pid:1,cpu11,swapper/0,7]OF: amba_device_add() failed (-19) for /timer@fae80000
+[   19.294860] [pid:1,cpu10,swapper/0,6][tzdriver] (1, swapper/0)parse_params_from_tee: uefi mode, not check teeos compat level
+[   19.986114] [pid:1,cpu10,swapper/0,1]pstore: ignoring unexpected backend 'efi'
+[   20.563049] [pid:1,cpu11,swapper/0,2][E/irda] undefined chip type:1
+[   21.008880] [pid:1,cpu11,swapper/0,7]PMT Magic Packet Enable                     : YES
+[   21.017730] [pid:1,cpu10,swapper/0,6]register_sr_mntn uart register success, prio is 0
+[   21.017730] [pid:1,cpu10,swapper/0,7]init_sr_mntn_uart success
+[   24.580657] [pid:0,cpu0,in irq,5]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:0 --> 1
+[   24.580688] [pid:311,cpu10,kworker/u24:4,6]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:0-->1
+[   24.629791] [pid:311,cpu0,kworker/u24:4,8]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:1-->0
+[   24.629821] [pid:311,cpu0,kworker/u24:4,9]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:1 --> 0
+[   24.645782] [pid:1100,cpu4,1103start.sh,0]plat_1105:W]bfgx_power_on][BUART]power on, count [1], current time [312669]us, max time [312669]us
+[   24.646636] [pid:1612,cpu0,in irq,1]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:0 --> 1
+[   24.646667] [pid:311,cpu6,kworker/u24:4,2]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:0-->1
+[   24.809783] [pid:1100,cpu5,1103start.sh,4]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_have_recv_pkt_len=4
+[   24.809814] [pid:1100,cpu5,1103start.sh,5]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_have_del_public_len=0
+[   24.809814] [pid:1100,cpu5,1103start.sh,6]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_decode_public_buf_ptr=000000005713ee9d
+[   24.809814] [pid:1100,cpu5,1103start.sh,7]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_public_buf_org_ptr=000000005713ee9d
+[   24.809814] [pid:1100,cpu5,1103start.sh,8]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[0]=0x7e
+[   24.809814] [pid:1100,cpu5,1103start.sh,9]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[1]=0xe
+[   24.809814] [pid:1100,cpu5,1103start.sh,0]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[2]=0x12
+[   24.809814] [pid:1100,cpu5,1103start.sh,1]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[3]=0x0
+[   28.623321] [pid:0,cpu0,in irq,4]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:0 --> 1
+[   28.623352] [pid:311,cpu1,kworker/u24:4,5]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:0-->1
+[   28.673858] [pid:311,cpu8,kworker/u24:4,6]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:1-->0
+[   28.673858] [pid:311,cpu8,kworker/u24:4,7]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:1 --> 0
+[   28.677856] [pid:1691,cpu0,kworker/u25:2,8]plat_1105:W]bfgx_power_on][BUART]power on, count [2], current time [94996]us, max time [312669]us
+[   28.692230] [pid:0,cpu0,in irq,9]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:0 --> 1
+[   28.692443] [pid:311,cpu0,kworker/u24:4,0]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:0-->1
+[   30.285919] [pid:307,cpu5,kworker/u24:2,6]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:1-->0
+[   30.285919] [pid:307,cpu5,kworker/u24:2,7]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:1 --> 0
+[   30.798217] [pid:0,cpu0,in irq,9]plat_1105:W]bfgx_dev_state_set][BUART]bfgx_dev_state_set:0 --> 1
+[   30.798248] [pid:311,cpu11,kworker/u24:4,0]plat_1105:W]bfgx_uart_state_set][BUART]bfgx_uart_state_set:0-->1
+[   30.813873] [pid:3433,cpu1,kworker/u25:3,1]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_have_recv_pkt_len=4
+[   30.813873] [pid:3433,cpu1,kworker/u25:3,2]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_have_del_public_len=0
+[   30.813873] [pid:3433,cpu1,kworker/u25:3,3]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_decode_public_buf_ptr=000000005713ee9d
+[   30.813873] [pid:3433,cpu1,kworker/u25:3,4]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, rx_public_buf_org_ptr=000000005713ee9d
+[   30.813903] [pid:3433,cpu1,kworker/u25:3,5]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[0]=0x7e
+[   30.813903] [pid:3433,cpu1,kworker/u25:3,6]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[1]=0xe
+[   30.813903] [pid:3433,cpu1,kworker/u25:3,7]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[2]=0x12
+[   30.813903] [pid:3433,cpu1,kworker/u25:3,8]plat_1105:W]reset_uart_rx_buf_mp][BUART]uart rx buf has data, data[3]=0x0

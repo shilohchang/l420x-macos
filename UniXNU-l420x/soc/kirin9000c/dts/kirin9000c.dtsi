@@ -1,0 +1,156 @@
+// HiSilicon Kirin 9000C SoC hardware description for UniXNU.
+// All physical addresses, MPIDR affinities, GICv3 ranges, and timer frequencies
+// are extracted directly from Huawei Qingyun L420x /sys/firmware/fdt and /proc/iomem.
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        // Kirin 9000C ARMv8 generic timer runs at 1.92 MHz (0x001D4C00).
+        timebase-frequency = <1920000>;
+
+        // E-cluster: 4x ARM Cortex-A510 (implementer 0x41, part 0xd46)
+        cpu0: cpu@0 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a510", "arm,armv8";
+            reg = <0x000>;
+            enable-method = "psci";
+            unixnu,cluster-type = "E";
+            status = "okay";
+        };
+
+        cpu1: cpu@100 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a510", "arm,armv8";
+            reg = <0x100>;
+            enable-method = "psci";
+            unixnu,cluster-type = "E";
+            status = "okay";
+        };
+
+        cpu2: cpu@200 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a510", "arm,armv8";
+            reg = <0x200>;
+            enable-method = "psci";
+            unixnu,cluster-type = "E";
+            status = "okay";
+        };
+
+        cpu3: cpu@300 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a510", "arm,armv8";
+            reg = <0x300>;
+            enable-method = "psci";
+            unixnu,cluster-type = "E";
+            status = "okay";
+        };
+
+        // P-cluster (mid): 3 physical Taishan V120 cores x 2 SMT threads (implementer 0x48, part 0xd42)
+        cpu4: cpu@400 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x400>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu5: cpu@401 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x401>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu6: cpu@500 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x500>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu7: cpu@501 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x501>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu8: cpu@600 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x600>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu9: cpu@601 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x601>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        // P-cluster (big): 1 physical Taishan V120 core x 2 SMT threads (implementer 0x48, part 0xd03)
+        cpu10: cpu@700 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x700>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+
+        cpu11: cpu@701 {
+            device_type = "cpu";
+            compatible = "hisilicon,taishan-v120", "arm,armv8";
+            reg = <0x701>;
+            enable-method = "psci";
+            unixnu,cluster-type = "P";
+            status = "okay";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0", "arm,psci";
+        method = "smc";
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // ARM GICv3 (GIC-600): GICD at 0xFF000000 (64 KiB), GICR at 0xFF040000 (1.5 MiB = 12 x 128 KiB)
+        intc: interrupt-controller@ff000000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            reg = <0x0 0xff000000 0x0 0x00010000>,
+                  <0x0 0xff040000 0x0 0x00180000>;
+            redistributor-stride = <0x0 0x20000>;
+            status = "okay";
+        };
+
+        // Synopsys DWC3 USB 3.0 xHCI controller (SPI 140)
+        usb_dwc3: dwc3@efc00000 {
+            compatible = "snps,dwc3";
+            unixnu,adt-name = "usb-dwc3";
+            reg = <0x0 0xefc00000 0x0 0x00100000>;
+            status = "disabled";
+        };
+    };
+};

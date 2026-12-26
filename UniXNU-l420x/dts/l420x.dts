@@ -1,0 +1,32 @@
+/dts-v1/;
+/include/ "kirin9000c.dtsi"
+
+/ {
+    model = "Huawei Qingyun L420x (Kirin 9000C)";
+    compatible = "huawei,l420x", "hisilicon,kirin9000c";
+
+    // Primary contiguous 12 GiB DRAM bank from /proc/iomem (0x100000000 - 0x3FFFFFFFF).
+    memory@100000000 {
+        device_type = "memory";
+        reg = <0x00000001 0x00000000 0x00000003 0x00000000>;
+    };
+};
+
+// Start with single boot CPU (cpu0) for initial IOKit bring-up;
+// secondary CPUs arrive at EL2 with HCR_EL2.TSC=1 and will be enabled next.
+&cpu1  { status = "disabled"; };
+&cpu2  { status = "disabled"; };
+&cpu3  { status = "disabled"; };
+&cpu4  { status = "disabled"; };
+&cpu5  { status = "disabled"; };
+&cpu6  { status = "disabled"; };
+&cpu7  { status = "disabled"; };
+&cpu8  { status = "disabled"; };
+&cpu9  { status = "disabled"; };
+&cpu10 { status = "disabled"; };
+&cpu11 { status = "disabled"; };
+
+// Enable USB DWC3 controller for external keyboard/mouse and USB root testing in later stages.
+&usb_dwc3 {
+    status = "okay";
+};

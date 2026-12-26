@@ -1,0 +1,114 @@
+schema_version = 2
+
+[board]
+name = "l420x"
+soc = "Kirin9000C"
+soc_source = "kirin9000c"
+os_profile = "macos-27.3-26C5035r"
+description = "Huawei Qingyun L420x (HiSilicon Kirin 9000C, native UEFI + GOP framebuffer, 16 GiB RAM)"
+kit = "l420x"
+
+[arch]
+page_size = 16384
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "DarwinBoot",
+  "XnuPrelink",
+]
+
+[kernel]
+defconfig = "l420x_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/kirin9000c.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "build-libpthread-kernel.py",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+]
+
+[device_tree]
+source = "device:dts/l420x.dts"
+include_dirs = ["soc:dts"]
+
+[payload]
+volume = "L420X"
+size_mib = 200
+loader = "EFI\\UniXNU\\Drivers\\DarwinBoot.efi"
+title = "macOS 27.3 on L420x (Kirin 9000C)"
+kernel_args = [
+  "-v",
+  "vc-text=1",
+  "serial=3",
+  "timebase-hz=24000000",
+  "acm_fastsim=1",
+  "aks=1",
+  "aks-sls=3",
+  "aks-data-identity=2",
+  "debug=0x14e",
+  "keepsyms=1",
+]
+
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+data_seed_tool = "scripts/make-macos-data-seed.py"
+data_gib = 64
+skip_setup = true
+boot_shims = true
+gpu_addon = false
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+owned_memory_size = "0x100000000"
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "l420x_macos_defconfig"
+"ipados-17.7.11-21H461" = "l420x_bringup_defconfig"
+
+# Minimal arm64 kernel bring-up profile (buildable directly on Linux/WSL without macOS Xcode).
+[os_overrides."ipados-17.7.11-21H461"]
+remove = ["payload.runtime"]
+
+[os_overrides."ipados-17.7.11-21H461".components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "DarwinBoot",
+  "XnuPrelink",
+]
+
+[os_overrides."ipados-17.7.11-21H461".kernel]
+defconfig = "l420x_bringup_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/kirin9000c.config", "os:configs/ipados.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "device:patches/xnu/series-17"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "build-libpthread-kernel.py",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+]
+
+[os_overrides."ipados-17.7.11-21H461".payload]
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "keepsyms=1",
+]
+
+[os_overrides."ipados-17.7.11-21H461".payload.adt]
+chip_id = "8011"
+unique_chip_id = "required"
+owned_memory_size = "0x100000000"

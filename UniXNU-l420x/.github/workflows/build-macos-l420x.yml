@@ -1,0 +1,209 @@
+name: Build macOS 27.3 Kernel for L420x
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: "Xcode version on macos-26 runner"
+        required: true
+        default: "26.6"
+      panic_screen:
+        description: "Patch panic screen renderer into kernel.macho (for bring-up)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  build-macos27:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+    steps:
+      - name: Checkout UniXNU-l420x
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-l420x
+
+      - name: Clone UniXNU core and required submodules
+        run: |
+          git clone --depth=1 https://github.com/UniXNU/UniXNU.git UniXNU
+          cd UniXNU
+          git submodule update --init --depth=1 \
+            drivers/ArmCpu \
+            drivers/ArmDTPlatform \
+            drivers/DarwinBoot \
+            kits/XnuPrelink
+
+      - name: Patch ArmCpu weak board hooks for non-sheng targets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("UniXNU/drivers/ArmCpu/ArmCpu.cpp")
+          txt = p.read_text()
+          old = '''extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak_import));
+          extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean_t no_local_timer,
+                                                                  boolean_t (*migrate_local_timers) (void)) __attribute__((weak_import));
+          extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak_import));
+          extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+          extern "C" volatile uint32_t native_external_display_active __attribute__((weak_import));
+          extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+          extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak_import));'''
+          new = '''extern "C" void (*arm64_platform_sleep_hook) (boolean_t boot_cpu) __attribute__((weak)) = nullptr;
+          extern "C" boolean_t (*arm64_platform_idle_enter_hook) (cpu_id_t cpu_id, boolean_t no_local_timer,
+                                                                  boolean_t (*migrate_local_timers) (void)) __attribute__((weak)) = nullptr;
+          extern "C" void (*arm64_platform_idle_resume_hook) (cpu_id_t cpu_id) __attribute__((weak)) = nullptr;
+          extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0;
+          extern "C" volatile uint32_t native_external_display_active __attribute__((weak)) = 0;
+          extern "C" volatile uint32_t sheng_system_sleeping __attribute__((weak)) = 0;
+          extern "C" bool sheng_sched_has_active_gpu_render (void) __attribute__((weak));
+          extern "C" bool sheng_sched_has_active_gpu_render (void) { return false; }'''
+          if old in txt:
+              p.write_text(txt.replace(old, new, 1))
+              print("Patched ArmCpu.cpp weak hooks successfully.")
+          else:
+              print("Warning: ArmCpu.cpp hook block not matched; continuing as-is.")
+          PY
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install host build tools
+        run: |
+          brew install llvm lld dtc cmake ninja pkgconf bison zstd
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "Installed Xcodes:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          xcodebuild -version
+
+      - name: Configure and fetch macOS 27.3 sources
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd UniXNU
+          ./unixnu defconfig l420x_macos_defconfig -D ../UniXNU-l420x --os macos-27
+          ./unixnu status --os macos-27
+          ./unixnu fetch --os macos-27
+          ./unixnu ipsw fetch --os macos-27
+
+      - name: Build macOS 27.3 (arm64e) XNU kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd UniXNU
+          ./unixnu build kernel --os macos-27
+
+      - name: Package L420x macOS 27.3 USB kernel bundle
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          OUT_DIR="out/l420x/macos-27.3-26C5035r/l420x_macos"
+          BUNDLE="$GITHUB_WORKSPACE/l420x-macos27-bundle"
+          mkdir -p "$BUNDLE/Payloads"
+
+          cp "$OUT_DIR/kernel/kernel.macho" "$BUNDLE/Payloads/kernel.macho"
+
+          if [ "${{ inputs.panic_screen }}" = "true" ]; then
+            mkdir -p /tmp/fake-uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib
+            ln -sfn "$PWD/drivers/DarwinBoot/DarwinBootPkg/Driver/DiagFont.h" \
+              /tmp/fake-uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h
+            UNIXNU_UEFI=/tmp/fake-uefi python3 scripts/patch-xnu-entry-probe.py \
+              "$BUNDLE/Payloads/kernel.macho" --panic-screen --no-reset || true
+          fi
+
+          dtc -I dts -O dtb -i ../UniXNU-l420x/soc/kirin9000c/dts \
+            -o /tmp/l420x-macos27.dtb ../UniXNU-l420x/dts/l420x.dts
+
+          python3 scripts/make-adt.py \
+            --dtb /tmp/l420x-macos27.dtb \
+            --os-profile profiles/os/macos-27.3-26C5035r/profile.toml \
+            --board ../UniXNU-l420x/board.toml \
+            --unique-chip-id 00000001 \
+            --output "$BUNDLE/Payloads/kernel.macho.adt"
+
+          cat > "$BUNDLE/unixnu.toml" <<'TOML'
+          version = 1
+
+          [boot]
+          timeout = -1
+          connect_all = true
+          default = "macos"
+
+          [ui]
+          title = "UniXNU - macOS 27.3 on L420x (Kirin 9000C)"
+          scale = 0
+          logo = true
+          layout = "landscape"
+          console = "text"
+          theme = "oc-like"
+
+          [[driver]]
+          path = "Drivers/KirinGopPin.efi"
+          connect = false
+          enabled = true
+
+          [[driver]]
+          path = "Drivers/KirinEbsGuard.efi"
+          connect = false
+          enabled = true
+
+          [[driver]]
+          path = "Drivers/DarwinBoot.efi"
+          connect = true
+          enabled = true
+
+          [[entry]]
+          id = "macos"
+          title = "Boot macOS 27.3 Kernel (arm64e, L420x)"
+          type = "xnu"
+          path = "Payloads/kernel.macho"
+          args = "-v vc-text=1 serial=3 timebase-hz=24000000 acm_fastsim=1 debug=0x14e keepsyms=1"
+          enabled = true
+
+          [[entry]]
+          id = "reboot"
+          title = "Reboot"
+          type = "action"
+          action = "reset"
+          enabled = true
+
+          [[entry]]
+          id = "shutdown"
+          title = "Shutdown"
+          type = "action"
+          action = "shutdown"
+          enabled = true
+          TOML
+
+          ls -lh "$BUNDLE" "$BUNDLE/Payloads"
+
+      - name: Upload macOS 27.3 kernel bundle artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l420x-macos27-kernel
+          path: l420x-macos27-bundle/
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l420x-macos27-logs
+          path: UniXNU/out/l420x/macos-27.3-26C5035r/l420x_macos/logs/
+          retention-days: 7

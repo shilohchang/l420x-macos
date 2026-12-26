@@ -1,0 +1,121 @@
+00001000-0007ffff : System RAM
+109c0000-1133ffff : System RAM
+11bc0000-127bffff : System RAM
+18380000-2b3fffff : System RAM
+2fc40000-2fc5ffff : ramoops:dmesg(0/2)
+2fc60000-2fc7ffff : ramoops:dmesg(1/2)
+2fc80000-2fc9ffff : ramoops:dmesg(2/2)
+2fca0000-2fd1ffff : ramoops:console
+2fd20000-2fd3ffff : ramoops:pmsg
+308c0000-4fffffff : System RAM
+  38450000-3a51ffff : Kernel code
+  3a520000-3a95ffff : reserved
+  3a960000-3b3effff : Kernel data
+  3b400000-3fffffff : reserved
+  40b00000-40ba5fff : reserved
+  40e85000-42f81fff : reserved
+  45d32000-45d33fff : reserved
+  45d45000-45d45fff : reserved
+50000000-547fffff : reserved
+54800000-dfffffff : System RAM
+e5fc0000-e5ffffff : e5fc0000.smmuv3_davici smmuv3_davici@e5fc0000
+e8d01000-e8d01fff : e8d01000.regulator_ip
+e8d03000-e8d62fff : e8d03000.smmuv3_media1 smmuv3_media1@e8d03000
+e9380000-e93dffff : e9380000.smmuv3_media2 smmuv3_media2@e9380000
+e9fc0000-e9ffffff : e9fc0000.hvgr hvgr@E9FC0000
+ea100000-edbfffff : pci@edc00000
+  ea100000-ea1fffff : PCI Bus 0000:01
+    ea100000-ea103fff : 0000:01:00.0
+      ea100000-ea103fff : yt6801
+  ea200000-ea2000ff : 0000:00:00.0
+edc00000-edffffff : edc00000.pci dbi
+ee0a0000-ee0a2fff : f8000000.pci phy
+ee0a3000-ee0a3fff : f8000000.pci apb
+ee1a0000-ee1a2fff : edc00000.pci phy
+ee1a3000-ee1a3fff : edc00000.pci apb
+ee200000-ee25ffff : ee200000.smmuv3_hsdt0 smmuv3_hsdt0@ee200000
+ee266000-ee26670b : pinctrl-v500
+ee266800-ee266f0b : pinctrl-v500
+ee267000-ee267fff : gpio@ee267000
+  ee267000-ee267fff : ee267000.gpio gpio@ee267000
+efa40000-efa47fff : efa40000.combophy_phy combophy_phy@efa40000
+efb01000-efb01fff : hi_mci.2 sdhci2@EFB01000
+efb04000-efb0470f : pinctrl-v500
+efb04800-efb04f0f : pinctrl-v500
+efb05000-efb05fff : gpio@efb05000
+  efb05000-efb05fff : efb05000.gpio gpio@efb05000
+efb06000-efb06fff : gpio@efb06000
+  efb06000-efb06fff : efb06000.gpio gpio@efb06000
+efc00000-efc07fff : dwc3@efc00000
+  efc00000-efc07fff : xhci-hcd.1.auto dwc3@efc00000
+efc0c100-efcfffff : efc00000.dwc3 dwc3@efc00000
+f8000000-f83fffff : f8000000.pci dbi
+f8500000-fa1fffff : pci@f8000000
+  f8500000-f85000ff : 0001:00:00.0
+  f8800000-f93fffff : PCI Bus 0001:01
+    f8800000-f8ffffff : 0001:01:00.0
+      f8800000-f88bffff : MP15_REGION_WCPU_ITCM
+      f88c0000-f8927fff : MP15_REGION_WCPU_DTCM
+      f8928000-f8a27fff : MP15_REGION_W_PKTRAM
+      f8a28000-f8b2ffff : MP15_REGION_W_PERP_AHB
+      f8b30000-f8c7ffff : MP15_REGION_BCPU_ITCM
+      f8c80000-f8d8ffff : MP15_REGION_BCPU_DTCM
+      f8d90000-f8d91fff : MP15_REGION_B_PERP_AHB
+      f8d92000-f8da1fff : MP15_REGION_AON_APB
+    f9000000-f9003fff : 0001:01:00.0
+      f9000000-f9003fff : iatu_bar1
+fa3fd000-fa3fdfff : fa500000.ufs ufs@FA400000
+fa400000-fa4fffff : fa500000.ufs ufs@FA400000
+fa500000-fa57ffff : fa500000.ufs ufs@FA400000
+fa58a000-fa58afff : fa500000.ufs ufs@FA400000
+fab4b000-fab4bfff : asp dma
+fb215000-fb215fff : fb215000.spi spi@fb215000
+fb21f000-fb21ffff : fb21f000.spi spi@fb21f000
+fb229000-fb2297b3 : pinctrl-v500
+fb229800-fb229fb3 : pinctrl-v500
+fb22a000-fb22afff : gpio@fb22a000
+  fb22a000-fb22afff : fb22a000.gpio gpio@fb22a000
+fb22e000-fb22efff : gpio@fb22e000
+  fb22e000-fb22efff : fb22e000.gpio gpio@fb22e000
+fb232000-fb232fff : gpio@fb232000
+  fb232000-fb232fff : fb232000.gpio gpio@fb232000
+fb236000-fb236fff : gpio@fb236000
+  fb236000-fb236fff : fb236000.gpio gpio@fb236000
+fb8c3000-fb8c3fff : fa500000.ufs ufs@FA400000
+fc031000-fc031fff : funnel@2,fc031000
+fc033000-fc033fff : etr@0,fc033000
+fc036000-fc036fff : etb@2,fc036000
+fd241000-fd241fff : funnel@1,fd241000
+fd242000-fd242fff : etb@1,fd242000
+fd830000-fd83ffff : etm@4,fd830000
+fda30000-fda3ffff : etm@5,fda30000
+fdc30000-fdc3ffff : etm@6,fdc30000
+ff23c000-ff23c02f : ff23c000.share_l3
+ff481000-ff481fff : ff481000.dma dma@ff481000
+ff4e4000-ff4e4fff : ff4e4000.blpwm blpwm@FF4E4000
+ff801000-ff801707 : pinctrl-v500
+ff801800-ff801f07 : pinctrl-v500
+ff802000-ff802fff : gpio@ff802000
+  ff802000-ff802fff : ff802000.gpio gpio@ff802000
+ff806000-ff806fff : gpio@ff806000
+  ff806000-ff806fff : ff806000.gpio gpio@ff806000
+ff811000-ff81171f : pinctrl-v500
+ff811800-ff811f1f : pinctrl-v500
+ff812000-ff812fff : gpio@ff812000
+  ff812000-ff812fff : ff812000.gpio gpio@ff812000
+ff881000-ff881fff : ff881000.uart uart@ff881000
+ff885000-ff885fff : ff885000.uart uart@ff885000
+ff889000-ff889fff : ff889000.spi spi@ff889000
+ff88a000-ff88afff : ff88a000.spi spi@ff88a000
+ff894000-ff894fff : ff894000.uart uart@ff894000
+ffb82000-ffb82fff : ffb82000.uart uart@ffb82000
+100000000-3ffffffff : System RAM
+800000000-81fffffff : System RAM
+  80c650000-81ddfffff : reserved
+  81de20000-81de5ffff : reserved
+  81de60000-81de60fff : reserved
+  81de61000-81de64fff : reserved
+  81de65000-81de65fff : reserved
+  81de66000-81de77fff : reserved
+  81de78000-81de78fff : reserved
+  81de79000-81fffffff : reserved

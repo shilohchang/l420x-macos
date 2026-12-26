@@ -1,0 +1,4 @@
+[[source]]
+name = "kirin9000c"
+kind = "soc"
+local = "soc/kirin9000c"
