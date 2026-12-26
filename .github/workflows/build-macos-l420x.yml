@@ -71,7 +71,8 @@ jobs:
           extern "C" void native_exit_trace (int, const char *, int) {}
           extern "C" volatile int native_gpu_addon_stage __attribute__((weak)) = 0;
           extern "C" volatile int native_owner_root_accepted __attribute__((weak)) = 0;
-          extern "C" volatile int native_owner_root_mount_device __attribute__((weak)) = -1;'''
+          extern "C" volatile int native_owner_root_mount_device __attribute__((weak)) = -1;
+          extern "C" __attribute__((used, weak)) const uint32_t unixnu_kernel_stack_shift = 15;'''
           if old in txt:
               p.write_text(txt.replace(old, new, 1))
               print("Patched ArmCpu.cpp weak hooks successfully.")
