@@ -66,6 +66,7 @@ jobs:
           volatile int native_owner_root_accepted = 0;
           volatile int native_owner_root_mount_device = -1;
           __attribute__((used)) const uint32_t unixnu_kernel_stack_shift = 15;
+          __attribute__((used, section("__DATA_CONST,__fips_hmacs"))) static const uint8_t l420x_fips_hmac_slot[32] = {0};
           }
           '''
           p.write_text(p.read_text() + stubs)
