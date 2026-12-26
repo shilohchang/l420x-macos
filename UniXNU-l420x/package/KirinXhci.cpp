@@ -35,6 +35,17 @@ static inline void mmioBarrier() {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+static void cacheCleanPa(uint64_t pa, size_t len) {
+    if (!pa || !len || !pmap_valid_address(pa)) return;
+    const uintptr_t start = static_cast<uintptr_t>(phystokv(pa)) & ~63ull;
+    const uintptr_t end   = (static_cast<uintptr_t>(phystokv(pa)) + len + 63ull) & ~63ull;
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t a = start; a < end; a += 64u) {
+        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 static void cacheCleanInvPa(uint64_t pa, size_t len) {
     if (!pa || !len || !pmap_valid_address(pa)) return;
     const uintptr_t start = static_cast<uintptr_t>(phystokv(pa)) & ~63ull;
@@ -42,6 +53,17 @@ static void cacheCleanInvPa(uint64_t pa, size_t len) {
     __asm__ volatile("dsb ish" ::: "memory");
     for (uintptr_t a = start; a < end; a += 64u) {
         __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void cacheInvPa(uint64_t pa, size_t len) {
+    if (!pa || !len || !pmap_valid_address(pa)) return;
+    const uintptr_t start = static_cast<uintptr_t>(phystokv(pa)) & ~63ull;
+    const uintptr_t end   = (static_cast<uintptr_t>(phystokv(pa)) + len + 63ull) & ~63ull;
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t a = start; a < end; a += 64u) {
+        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
@@ -67,20 +89,20 @@ static uint64_t gErstbaPa = 0;
 static uint64_t gEventRingPa = 0;
 static uint32_t gEventRingBytes = 0;
 
-static void flushCoreRings() {
+static void flushCoreRings(bool includeEventRing) {
     if (gDcbaaPa) {
-        cacheCleanInvPa(gDcbaaPa, 4096u);
+        cacheCleanPa(gDcbaaPa, 4096u);
         if (pmap_valid_address(gDcbaaPa)) {
             const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
             const uint64_t scratchArr = dcbaa[0];
             if (scratchArr && pmap_valid_address(scratchArr)) {
-                cacheCleanInvPa(scratchArr, 4096u);
+                cacheCleanPa(scratchArr, 4096u);
             }
         }
     }
-    if (gCrcrPa) cacheCleanInvPa(gCrcrPa, 16384u);
+    if (gCrcrPa) cacheCleanPa(gCrcrPa, 16384u);
     if (gErstbaPa) {
-        cacheCleanInvPa(gErstbaPa, 4096u);
+        cacheCleanPa(gErstbaPa, 4096u);
         if (pmap_valid_address(gErstbaPa)) {
             const uint32_t *erst = reinterpret_cast<const uint32_t *>(phystokv(gErstbaPa));
             const uint64_t erBase = static_cast<uint64_t>(erst[0]) | (static_cast<uint64_t>(erst[1]) << 32);
@@ -88,7 +110,10 @@ static void flushCoreRings() {
             if (erBase && erLen && erLen <= 65536u) {
                 gEventRingPa = erBase;
                 gEventRingBytes = erLen;
-                cacheCleanInvPa(erBase, erLen);
+                if (includeEventRing) {
+                    // Initial clean+invalidate before RUN so CPU zero-fill reaches DRAM and leaves cache.
+                    cacheCleanInvPa(erBase, erLen);
+                }
             }
         }
     }
@@ -123,7 +148,7 @@ class KirinXhciNub : public IOService {
         KirinXhciNub *self = gActiveNub;
         __atomic_fetch_add(&gIrqCount, 1u, __ATOMIC_RELAXED);
         if (gEventRingPa && gEventRingBytes) {
-            cacheCleanInvPa(gEventRingPa, gEventRingBytes);
+            cacheInvPa(gEventRingPa, gEventRingBytes);
         }
         if (self && self->action) {
             self->action(self->target, self->refcon, self, 0);
@@ -322,11 +347,19 @@ public:
     }
 
     IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
-        flushCoreRings();
+        // Only clean outbound CPU writes (DCBAA / Command Ring); never touch Event Ring here!
+        flushCoreRings(false);
         __asm__ volatile("dmb oshst" ::: "memory");
         const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
         if (result == kIOReturnSuccess) {
             __atomic_store_n(&lastDbAbs, mach_absolute_time(), __ATOMIC_RELEASE);
+        }
+        static volatile uint32_t dbLogCount = 0;
+        if (slot == 0u && __atomic_fetch_add(&dbLogCount, 1u, __ATOMIC_RELAXED) < 3u && gCrcrPa && pmap_valid_address(gCrcrPa)) {
+            const uint32_t *trb = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
+            const volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
+            IOLog("l420x-usb: DB0 rc=0x%x cmd0=%08x/%08x/%08x/%08x sts=0x%08x irqs=%u\n",
+                  (unsigned)result, trb[0], trb[1], trb[2], trb[3], op[1], gIrqCount);
         }
         return result;
     }
@@ -373,7 +406,7 @@ public:
             return;
         }
         if (rel == gCapLen && (value & 1u)) {
-            flushCoreRings();
+            flushCoreRings(true);
             IOLog("l420x-usb: RUN cmd=0x%08x dcbaa=0x%llx crcr=0x%llx erstba=0x%llx er=0x%llx(%u)\n",
                   value, (unsigned long long)gDcbaaPa, (unsigned long long)gCrcrPa,
                   (unsigned long long)gErstbaPa, (unsigned long long)gEventRingPa, gEventRingBytes);
@@ -394,13 +427,13 @@ public:
         // Track core DMA ring physical addresses and flush non-coherent CPU cache before hardware reads them.
         if (rel == gCapLen + 0x30u) {
             gDcbaaPa = value & ~63ull;
-            flushCoreRings();
+            flushCoreRings(false);
         } else if (rel == gCapLen + 0x18u) {
             gCrcrPa = value & ~63ull;
-            flushCoreRings();
+            flushCoreRings(false);
         } else if (rel == gRtsOff + 0x30u) {
             gErstbaPa = value & ~63ull;
-            flushCoreRings();
+            flushCoreRings(true);
         }
         // DWC3 mixed 64-bit write order: ERSTBA writes high half first; others write low half first.
         const bool isErstba = (gRtsOff >= 0x20u) && (rel == gRtsOff + 0x30u);
