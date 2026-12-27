@@ -112,7 +112,7 @@ jobs:
 
       - name: Install host build tools & Rust 1.98.0 (arm64e build-std)
         run: |
-          brew install llvm lld dtc cmake ninja pkgconf bison zstd glslang blacktop/tap/ipsw
+          brew install llvm@21 llvm lld dtc cmake ninja pkgconf bison zstd glslang blacktop/tap/ipsw
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
@@ -130,8 +130,9 @@ jobs:
           fi
           xcodebuild -version
 
-      - name: Cache minimal arm64e LLVM & metal2vulkan Rust bridge
-        uses: actions/cache@v4
+      - name: Restore minimal arm64e LLVM & metal2vulkan Rust bridge cache
+        id: m2v-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/l420x-llvm-arm64e-v1
@@ -139,9 +140,9 @@ jobs:
             ~/.cargo/git
             UniXNU/build/adreno-metal-bridge
             UniXNU/build/m2v-target
-          key: l420x-m2v-lvp-macos27-v1-${{ hashFiles('repo/UniXNU-l420x/scripts/build-l420x-lavapipe-addon.py') }}
+          key: l420x-m2v-lvp-macos27-v2-${{ hashFiles('repo/UniXNU-l420x/scripts/build-l420x-lavapipe-addon.py') }}
           restore-keys: |
-            l420x-m2v-lvp-macos27-v1-
+            l420x-m2v-lvp-macos27-v2-
 
       - name: Configure and fetch macOS 27.3 sources
         env:
@@ -295,6 +296,18 @@ jobs:
           name: l420x-macos27-kernel
           path: l420x-macos27-bundle/
           retention-days: 7
+
+      - name: Save minimal arm64e LLVM & metal2vulkan Rust bridge cache
+        if: always() && steps.m2v-cache.outputs.cache-matched-key != steps.m2v-cache.outputs.cache-primary-key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/l420x-llvm-arm64e-v1
+            ~/.cargo/registry
+            ~/.cargo/git
+            UniXNU/build/adreno-metal-bridge
+            UniXNU/build/m2v-target
+          key: ${{ steps.m2v-cache.outputs.cache-primary-key }}
 
       - name: Upload build logs
         if: always()

@@ -48,7 +48,8 @@ def capture(cmd, **kwargs) -> str:
 
 
 def find_brew_llvm_bin() -> Path:
-    for prefix in ('/opt/homebrew/opt/llvm/bin', '/usr/local/opt/llvm/bin'):
+    for prefix in ('/opt/homebrew/opt/llvm@21/bin', '/usr/local/opt/llvm@21/bin',
+                   '/opt/homebrew/opt/llvm/bin', '/usr/local/opt/llvm/bin'):
         p = Path(prefix)
         if (p / 'llvm-config').is_file() and (p / 'llvm-tblgen').is_file():
             return p
@@ -145,7 +146,7 @@ def ensure_arm64e_llvm(cache_dir: Path, sdk: str) -> Path:
         tag = f'llvmorg-{llvm_ver}'
         run(['git', 'clone', '--depth=1', '--filter=blob:none', '--sparse',
              '--branch', tag, 'https://github.com/llvm/llvm-project.git', src])
-        run(['git', '-C', src, 'sparse-checkout', 'set', 'llvm', 'cmake', 'third-party'])
+        run(['git', '-C', src, 'sparse-checkout', 'set', 'llvm', 'cmake', 'third-party', 'libc'])
 
         # Patch DynamicLibrary::DLSym on arm64e so external host symbols (sinf/cosf/memcpy/...)
         # resolved by ORC JIT / MCJIT have upper PAC signature bits stripped via xpaci before
