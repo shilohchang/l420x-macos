@@ -755,6 +755,10 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     eth_late = eth_out / 'KirinEthernet.late.o'
     make_late(objcopy, eth_o, eth_late, 'KirinEthernet.cpp')
 
+    # 8b. Compile KirinSoftGpu (AGXAccelerator : IOAccelerator for Metal2Vulkan + Mesa lavapipe)
+    soft_gpu_o = out / 'KirinSoftGpu.o'
+    compile_cpp(pkg / 'KirinSoftGpu.cpp', soft_gpu_o)
+
     # 9. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
     archive = out / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
@@ -766,6 +770,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         xhci_late, usb_out / 'xhci-bindings.o', usb_out / 'xhci-addresses.o', usb_probe_o,
         ioblk_late, ram_late, auth_o,
         eth_late, eth_out / 'eth-bindings.o', eth_out / 'eth-addresses.o',
+        soft_gpu_o,
     ]
     ar_cmd = ['xcrun', 'ar', 'rcs', str(archive), *map(str, archive_objs)] if shutil.which('xcrun') else ['ar', 'rcs', str(archive), *map(str, archive_objs)]
     run(ar_cmd)

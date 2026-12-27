@@ -23,6 +23,7 @@ extern "C" void native_gop_presenter_static_init(void) __asm__("__GLOBAL__sub_I_
 extern "C" IOService *native_gop_presenter_create(void);
 extern "C" bool native_gop_gpu_offer(IOService *, void *display, IOMemoryDescriptor *, uint64_t stride, uint32_t width, uint32_t height, uint32_t format);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
+extern "C" void l420x_soft_gpu_probe(void);
 
 static IOService *pendingLegacyDisplay;
 static IOService *activeGOPPresenter, *activeGOPNub;
@@ -231,6 +232,8 @@ volatile uint32_t native_legacy_frame_time[NATIVE_LEGACY_FRAMES];
 volatile uint64_t native_legacy_frame_stats[NATIVE_LEGACY_FRAMES][5];
 static uint64_t frameEpoch;
 
+extern bool console_mirror;
+
 void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx, uint64_t miny, uint64_t maxx, uint64_t maxy) {
     uint32_t n = native_legacy_frame_count;
     uint64_t now, frequency;
@@ -252,6 +255,17 @@ void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx, 
                n, kind, (unsigned long long)count,
                (unsigned long long)minx, (unsigned long long)miny,
                (unsigned long long)maxx, (unsigned long long)maxy);
+    }
+    // Automatically pause kernel text console drawing once WindowServer presents its first non-black UI frame,
+    // unless keep-vc-text=1 was explicitly requested in boot-args.
+    static bool vc_quiesced = false;
+    if (!vc_quiesced && count > 0) {
+        uint32_t keep_vc = 0;
+        if (!PE_parse_boot_argn("keep-vc-text", &keep_vc, sizeof(keep_vc)) || keep_vc == 0) {
+            vc_quiesced = true;
+            console_mirror = false;
+            PE_initialize_console(nullptr, kPEDisableScreen);
+        }
     }
 }
 
@@ -895,6 +909,7 @@ void native_legacy_display_late_probe(void) {
                         finishUnitScalePolicy(true);
                         OSSafeReleaseNULL(displayTreeParent);
                         native_legacy_display_checkpoint();
+                        l420x_soft_gpu_probe();
 
                         return;
                     }

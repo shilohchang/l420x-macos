@@ -1,0 +1,731 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build arm64e macOS 27.3 (26C5035r) Software Metal 3 Runtime Addon for L420x:
+  1. Minimal arm64e static LLVM (AArch64 + OrcJIT + JITLink + Passes, PAC-safe dlsym)
+  2. Mesa lavapipe (libvulkan_lvp.dylib -> libvulkan_freedreno.dylib, arm64e CPU Vulkan 1.4 ICD)
+  3. UniXNU NativeAdrenoMetal.bundle (metal2vulkan Rust arm64e bridge + IOGPUMetalDevice shim)
+  4. macOS 27.3 NGPUADD2 gpuaddon.bin (/Library/GPUBundles + bootshim + desktop helpers + CAUseSWCursor)
+  5. Updated kernel.macho.trustcache (Apple IPSW trust caches + all verified addon Mach-O CDHashes)
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+STAMP_VERSION = 'l420x-lvp-arm64e-v1'
+MESA_COMMIT = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
+MESA_MIRROR = 'https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa'
+MESA_UPSTREAM = 'https://gitlab.freedesktop.org/mesa/mesa.git'
+LLVM_MODULES = (
+    'bitwriter', 'engine', 'mcdisassembler', 'mcjit', 'core',
+    'executionengine', 'scalaropts', 'transformutils', 'instcombine',
+    'coroutines', 'orcjit', 'jitlink', 'native',
+)
+
+
+def log(msg: str):
+    print(f'== [l420x-lavapipe] {msg}', flush=True)
+
+
+def run(cmd, **kwargs):
+    print('+', ' '.join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], check=True, **kwargs)
+
+
+def capture(cmd, **kwargs) -> str:
+    return subprocess.check_output([str(c) for c in cmd], text=True, **kwargs).strip()
+
+
+def find_brew_llvm_bin() -> Path:
+    for prefix in ('/opt/homebrew/opt/llvm/bin', '/usr/local/opt/llvm/bin'):
+        p = Path(prefix)
+        if (p / 'llvm-config').is_file() and (p / 'llvm-tblgen').is_file():
+            return p
+    cfg = shutil.which('llvm-config')
+    if cfg:
+        return Path(cfg).resolve().parent
+    raise SystemExit('FATAL: Homebrew llvm (llvm-config + llvm-tblgen) not found')
+
+
+def write_llvm_config_wrapper(wrapper_path: Path, host_llvm_config: Path, arm64e_prefix: Path):
+    wrapper_path.parent.mkdir(parents=True, exist_ok=True)
+    host_prefix = capture([host_llvm_config, '--prefix'])
+    host_inc = capture([host_llvm_config, '--includedir'])
+    host_lib = capture([host_llvm_config, '--libdir'])
+    script = f"""#!/usr/bin/env python3
+import subprocess, sys
+HOST_CFG = {str(host_llvm_config)!r}
+HOST_PREFIX = {host_prefix!r}
+HOST_INC = {host_inc!r}
+HOST_LIB = {host_lib!r}
+PREFIX = {str(arm64e_prefix)!r}
+INC = {str(arm64e_prefix / 'include')!r}
+LIB = {str(arm64e_prefix / 'lib')!r}
+
+args = sys.argv[1:]
+if args == ['--shared-mode'] or '--link-static' in args and '--shared-mode' in args:
+    print('static')
+    sys.exit(0)
+if args == ['--has-rtti']:
+    print('YES')
+    sys.exit(0)
+if args == ['--system-libs'] or args == ['--link-static', '--system-libs']:
+    print('-lm -lpthread')
+    sys.exit(0)
+
+forward = [a for a in args if a != '--link-shared']
+if '--libs' in forward or '--libfiles' in forward or '--libnames' in forward:
+    if '--link-static' not in forward:
+        forward = ['--link-static'] + forward
+out = subprocess.check_output([HOST_CFG, *forward], text=True)
+out = out.replace(HOST_INC, INC).replace(HOST_LIB, LIB).replace(HOST_PREFIX, PREFIX)
+# Strip optional compression/terminfo flags disabled in minimal arm64e LLVM
+tokens = []
+for line in out.splitlines():
+    kept = [t for t in line.split() if t not in ('-lz', '-lzstd', '-lcurses', '-lncurses', '-lxml2', '-ledit')]
+    tokens.append(' '.join(kept))
+sys.stdout.write('\\n'.join(tokens) + ('\\n' if out.endswith('\\n') else ''))
+"""
+    wrapper_path.write_text(script)
+    wrapper_path.chmod(0o755)
+
+
+def ensure_arm64e_llvm(cache_dir: Path, sdk: str) -> Path:
+    brew_bin = find_brew_llvm_bin()
+    host_cfg = brew_bin / 'llvm-config'
+    host_tblgen = brew_bin / 'llvm-tblgen'
+    llvm_ver = capture([host_cfg, '--version'])
+    libnames = capture([host_cfg, '--link-static', '--libnames', *LLVM_MODULES]).split()
+    if not libnames:
+        raise SystemExit('FATAL: llvm-config returned empty --libnames')
+    ninja_targets = []
+    for name in libnames:
+        if not (name.startswith('libLLVM') and name.endswith('.a')):
+            raise SystemExit(f'FATAL: unexpected LLVM static lib name: {name}')
+        ninja_targets.append(name[3:-2])
+
+    stamp_file = cache_dir / 'stamp.json'
+    expected_stamp = {
+        'stamp_version': STAMP_VERSION,
+        'llvm_version': llvm_ver,
+        'triple': 'arm64e-apple-macos27.0',
+        'libs': sorted(libnames),
+    }
+    if stamp_file.is_file():
+        try:
+            saved = json.loads(stamp_file.read_text())
+        except Exception:
+            saved = None
+        if (saved == expected_stamp and
+                (cache_dir / 'include/llvm/Config/llvm-config.h').is_file() and
+                all((cache_dir / 'lib' / n).is_file() for n in libnames)):
+            write_llvm_config_wrapper(cache_dir / 'bin/llvm-config', host_cfg, cache_dir)
+            log(f'Reusing cached arm64e LLVM {llvm_ver} ({len(libnames)} archives) at {cache_dir}')
+            return cache_dir
+
+    log(f'Building minimal arm64e static LLVM {llvm_ver} ({len(ninja_targets)} archives)...')
+    if cache_dir.exists():
+        shutil.rmtree(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix='l420x-llvm-build-') as td:
+        work = Path(td)
+        src = work / 'llvm-project'
+        tag = f'llvmorg-{llvm_ver}'
+        run(['git', 'clone', '--depth=1', '--filter=blob:none', '--sparse',
+             '--branch', tag, 'https://github.com/llvm/llvm-project.git', src])
+        run(['git', '-C', src, 'sparse-checkout', 'set', 'llvm', 'cmake', 'third-party'])
+
+        # Patch DynamicLibrary::DLSym on arm64e so external host symbols (sinf/cosf/memcpy/...)
+        # resolved by ORC JIT / MCJIT have upper PAC signature bits stripped via xpaci before
+        # arm64 JIT code branches through Mach-O GOT/PLT stubs.
+        dyn_inc = src / 'llvm/lib/Support/Unix/DynamicLibrary.inc'
+        dyn_txt = dyn_inc.read_text()
+        helper = (
+            '#if defined(__APPLE__) && defined(__aarch64__)\n'
+            'static inline void *l420x_dlsym_unauth(void *h, const char *s) {\n'
+            '  void *p = ::dlsym(h, s);\n'
+            '#if __has_feature(ptrauth_calls)\n'
+            '  if (p) __asm__("xpaci %0" : "+r"(p));\n'
+            '#endif\n'
+            '  return p;\n'
+            '}\n'
+            '#define L420X_DLSYM(h, s) l420x_dlsym_unauth((h), (s))\n'
+            '#else\n'
+            '#define L420X_DLSYM(h, s) ::dlsym((h), (s))\n'
+            '#endif\n'
+        )
+        if '::dlsym(' not in dyn_txt and 'dlsym(' not in dyn_txt:
+            raise SystemExit('FATAL: expected dlsym call in llvm/lib/Support/Unix/DynamicLibrary.inc')
+        dyn_txt = helper + dyn_txt.replace('::dlsym(', 'L420X_DLSYM(').replace(' dlsym(', ' L420X_DLSYM(')
+        dyn_inc.write_text(dyn_txt)
+
+        clang = capture(['xcrun', '--sdk', 'macosx', '--find', 'clang'])
+        clangxx = capture(['xcrun', '--sdk', 'macosx', '--find', 'clang++'])
+        bdir = work / 'build'
+        flags = '-target arm64e-apple-macos27.0 -O2 -DNDEBUG'
+        run([
+            'cmake', '-G', 'Ninja', '-S', src / 'llvm', '-B', bdir,
+            '-DCMAKE_BUILD_TYPE=Release',
+            '-DCMAKE_SYSTEM_NAME=Darwin',
+            f'-DCMAKE_OSX_SYSROOT={sdk}',
+            f'-DCMAKE_C_COMPILER={clang}',
+            f'-DCMAKE_CXX_COMPILER={clangxx}',
+            f'-DCMAKE_C_FLAGS={flags}',
+            f'-DCMAKE_CXX_FLAGS={flags}',
+            f'-DLLVM_TABLEGEN={host_tblgen}',
+            '-DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-darwin',
+            '-DLLVM_HOST_TRIPLE=arm64-apple-darwin',
+            '-DLLVM_TARGETS_TO_BUILD=AArch64',
+            '-DLLVM_ENABLE_RTTI=ON',
+            '-DLLVM_ENABLE_EH=OFF',
+            '-DLLVM_BUILD_TOOLS=OFF',
+            '-DLLVM_INCLUDE_TOOLS=OFF',
+            '-DLLVM_BUILD_UTILS=OFF',
+            '-DLLVM_INCLUDE_UTILS=OFF',
+            '-DLLVM_INCLUDE_TESTS=OFF',
+            '-DLLVM_INCLUDE_EXAMPLES=OFF',
+            '-DLLVM_INCLUDE_BENCHMARKS=OFF',
+            '-DLLVM_ENABLE_TERMINFO=OFF',
+            '-DLLVM_ENABLE_ZLIB=OFF',
+            '-DLLVM_ENABLE_ZSTD=OFF',
+            '-DLLVM_ENABLE_LIBXML2=OFF',
+            '-DLLVM_ENABLE_LIBEDIT=OFF',
+            '-DLLVM_ENABLE_BACKTRACES=OFF',
+            f'-DCMAKE_INSTALL_PREFIX={cache_dir}',
+        ])
+        run(['ninja', '-C', bdir, 'install-llvm-headers', *ninja_targets])
+        # Copy generated Config headers from build/include as well in case install-llvm-headers missed any
+        shutil.copytree(bdir / 'include', cache_dir / 'include', dirs_exist_ok=True)
+        libdir = cache_dir / 'lib'
+        libdir.mkdir(parents=True, exist_ok=True)
+        for name in libnames:
+            candidate = bdir / 'lib' / name
+            if not candidate.is_file():
+                raise SystemExit(f'FATAL: expected built LLVM archive missing: {candidate}')
+            shutil.copyfile(candidate, libdir / name)
+
+    write_llvm_config_wrapper(cache_dir / 'bin/llvm-config', host_cfg, cache_dir)
+    stamp_file.write_text(json.dumps(expected_stamp, indent=2) + '\n')
+    log(f'Built arm64e static LLVM {llvm_ver}: {len(libnames)} archives cached at {cache_dir}')
+    return cache_dir
+
+
+def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
+    marker = mesa_dir / '.l420x-lavapipe-patched'
+    if marker.is_file():
+        return
+
+    # 1. src/util/os_misc.c: Darwin sysctl physical memory & page size with sandbox-safe fallbacks
+    p = mesa_dir / 'src/util/os_misc.c'
+    s = p.read_text()
+    s = s.replace('#if HAVE_SYSCONF\n   const long phys_pages = sysconf(_SC_PHYS_PAGES);',
+                  '#if HAVE_SYSCONF && !DETECT_OS_APPLE\n   const long phys_pages = sysconf(_SC_PHYS_PAGES);')
+    s = s.replace('#if HAVE_SYSCONF\n   const long page_size = sysconf(_SC_PAGESIZE);',
+                  '#if HAVE_SYSCONF && !DETECT_OS_APPLE\n   const long page_size = sysconf(_SC_PAGESIZE);')
+    p.write_text(s)
+
+    # 2. src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp:
+    #    - USE_JITLINK on Darwin AArch64 (Mach-O GOT/PLT islands across >128 MiB VA span)
+    #    - Explicit arm64-apple-darwin JIT triple + Kirin 9000C safe MCPU ("cortex-a78")
+    #    - PAC xpaci strip on host->JIT mapped callbacks, ptrauth IA-0 sign on JIT->host function pointers
+    p = mesa_dir / 'src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp'
+    s = p.read_text()
+    old_jitlink = '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
+    new_jitlink = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '#ifndef USE_JITLINK\n'
+        '#define USE_JITLINK\n'
+        '#endif\n'
+        '#include <ptrauth.h>\n'
+        '#endif\n'
+        '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
+    )
+    assert old_jitlink in s, 'lp_bld_init_orc.cpp USE_JITLINK anchor missing'
+    s = s.replace(old_jitlink, new_jitlink, 1)
+
+    old_map = '      map[name] = ExecutorSymbolDef(ExecutorAddr::fromPtr(addr), JITSymbolFlags::Exported);'
+    new_map = (
+        '#if defined(__APPLE__) && __has_feature(ptrauth_calls)\n'
+        '      if (addr) __asm__("xpaci %0" : "+r"(addr));\n'
+        '#endif\n'
+        '      map[name] = ExecutorSymbolDef(ExecutorAddr::fromPtr(addr), JITSymbolFlags::Exported);'
+    )
+    assert old_map in s, 'lp_bld_init_orc.cpp add_mapping_to_jd anchor missing'
+    s = s.replace(old_map, new_map, 1)
+
+    old_triple = '   JITTargetMachineBuilder JTMB((Triple(sys::getProcessTriple())));'
+    new_triple = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '   JITTargetMachineBuilder JTMB((Triple("arm64-apple-darwin")));\n'
+        '#else\n'
+        '   JITTargetMachineBuilder JTMB((Triple(sys::getProcessTriple())));\n'
+        '#endif'
+    )
+    assert old_triple in s, 'lp_bld_init_orc.cpp JTMB Triple anchor missing'
+    s = s.replace(old_triple, new_triple, 1)
+
+    old_mcpu = '   JTMB.setCPU(MCPU);'
+    new_mcpu = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '   /* Kirin 9000C (TaiShan V120 + Cortex-A510): full ARMv8.2/8.4 NEON+FP16+DotProd, no Apple AMX/SME/BF16 */\n'
+        '   MCPU = "cortex-a78";\n'
+        '#endif\n'
+        '   JTMB.setCPU(MCPU);'
+    )
+    assert old_mcpu in s, 'lp_bld_init_orc.cpp setCPU anchor missing'
+    s = s.replace(old_mcpu, new_mcpu, 1)
+
+    old_mattrs = '   lp_build_fill_mattrs(MAttrs);'
+    new_mattrs = (
+        '#if !(defined(__APPLE__) && defined(__aarch64__))\n'
+        '   lp_build_fill_mattrs(MAttrs);\n'
+        '#endif'
+    )
+    assert old_mattrs in s, 'lp_bld_init_orc.cpp fill_mattrs anchor missing'
+    s = s.replace(old_mattrs, new_mattrs, 1)
+
+    old_ret = (
+        '   return pointer_to_func(\n'
+        '      LPJit::lookup_in_jd(func_name, gallivm->_per_module_jd, objcache));'
+    )
+    new_ret = (
+        '   void *raw_jit_fn = LPJit::lookup_in_jd(func_name, gallivm->_per_module_jd, objcache);\n'
+        '#if defined(__APPLE__) && __has_feature(ptrauth_calls)\n'
+        '   if (raw_jit_fn) raw_jit_fn = ptrauth_sign_unauthenticated(raw_jit_fn, ptrauth_key_function_pointer, 0);\n'
+        '#endif\n'
+        '   return pointer_to_func(raw_jit_fn);'
+    )
+    assert old_ret in s, 'lp_bld_init_orc.cpp gallivm_jit_function anchor missing'
+    s = s.replace(old_ret, new_ret, 1)
+    p.write_text(s)
+
+    # 3. src/gallium/frontends/lavapipe/lvp_device.c:
+    #    - Export standalone loader entrypoint vkGetInstanceProcAddr (metal2vulkan dlopens ICD directly)
+    #    - Initialize total_size fallback in lvp_GetPhysicalDeviceMemoryProperties for strict sandboxes
+    #    - Advertise VK_EXT_image_drm_format_modifier (DRM_FORMAT_MOD_LINEAR = 0) on Darwin for IOSurface rowPitch
+    p = mesa_dir / 'src/gallium/frontends/lavapipe/lvp_device.c'
+    s = p.read_text()
+    old_mem = '   VkDeviceSize low_size = 3ULL*1024*1024*1024;\n   VkDeviceSize total_size;\n   os_get_total_physical_memory(&total_size);'
+    new_mem = (
+        '   VkDeviceSize low_size = 4ULL*1024*1024*1024;\n'
+        '   VkDeviceSize total_size = low_size;\n'
+        '   if (!os_get_total_physical_memory(&total_size) || total_size == 0)\n'
+        '      total_size = low_size;'
+    )
+    assert old_mem in s, 'lvp_device.c total_size anchor missing'
+    s = s.replace(old_mem, new_mem, 1)
+
+    old_ext = '   device->snorm_blend = debug_get_bool_option("LVP_SNORM_BLEND", false);'
+    new_ext = (
+        '#ifdef __APPLE__\n'
+        '   device->vk.supported_extensions.EXT_image_drm_format_modifier = true;\n'
+        '#endif\n'
+        '   device->snorm_blend = debug_get_bool_option("LVP_SNORM_BLEND", false);'
+    )
+    assert old_ext in s, 'lvp_device.c snorm_blend anchor missing'
+    s = s.replace(old_ext, new_ext, 1)
+
+    old_icd = (
+        'PUBLIC\n'
+        'VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(\n'
+        '   VkInstance                                  instance,\n'
+        '   const char*                                 pName)\n'
+        '{\n'
+        '   return lvp_GetInstanceProcAddr(instance, pName);\n'
+        '}'
+    )
+    new_icd = old_icd + (
+        '\n\n#ifdef __APPLE__\n'
+        'PUBLIC\n'
+        'VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(\n'
+        '   VkInstance                                  instance,\n'
+        '   const char*                                 pName)\n'
+        '{\n'
+        '   return lvp_GetInstanceProcAddr(instance, pName);\n'
+        '}\n'
+        '#endif\n'
+    )
+    assert old_icd in s, 'lvp_device.c vk_icdGetInstanceProcAddr anchor missing'
+    s = s.replace(old_icd, new_icd, 1)
+    p.write_text(s)
+
+    # 4. src/gallium/frontends/lavapipe/lvp_formats.c: DRM_FORMAT_MOD_LINEAR (0) on Darwin
+    p = mesa_dir / 'src/gallium/frontends/lavapipe/lvp_formats.c'
+    s = p.read_text()
+    s = ('#ifndef DRM_FORMAT_MOD_LINEAR\n#define DRM_FORMAT_MOD_LINEAR 0ULL\n#endif\n') + s
+    s = s.replace('#if DETECT_OS_LINUX\n   pProperties->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;',
+                  '#if DETECT_OS_LINUX || DETECT_OS_APPLE\n   pProperties->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;')
+    p.write_text(s)
+
+    # 5. src/gallium/frontends/lavapipe/lvp_image.c: explicit DRM_FORMAT_MOD_LINEAR stride layout on Darwin
+    p = mesa_dir / 'src/gallium/frontends/lavapipe/lvp_image.c'
+    s = p.read_text()
+    s = ('#ifndef DRM_FORMAT_MOD_LINEAR\n#define DRM_FORMAT_MOD_LINEAR 0ULL\n#endif\n') + s
+    s = s.replace(
+        '#ifdef HAVE_LIBDRM\n   bool android_surface = false;',
+        '#if defined(HAVE_LIBDRM) || defined(__APPLE__)\n   bool android_surface = false;'
+    )
+    s = s.replace(
+        '#ifdef HAVE_LIBDRM\n      if (android_surface || (modinfo && pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)) {',
+        '#if defined(HAVE_LIBDRM) || defined(__APPLE__)\n      if (android_surface || (modinfo && pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)) {'
+    )
+    p.write_text(s)
+
+    # 6. src/gallium/drivers/llvmpipe/lp_texture.c: linear modifier queries on Darwin
+    p = mesa_dir / 'src/gallium/drivers/llvmpipe/lp_texture.c'
+    s = p.read_text()
+    s = (
+        '#ifndef DRM_FORMAT_MOD_LINEAR\n#define DRM_FORMAT_MOD_LINEAR 0ULL\n#endif\n'
+        '#ifndef DRM_FORMAT_MOD_INVALID\n#define DRM_FORMAT_MOD_INVALID ((1ULL << 56) - 1)\n#endif\n'
+    ) + s
+    s = s.replace(
+        '#if defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)\nstatic struct pipe_resource *\nllvmpipe_resource_create_with_modifiers',
+        '#if (defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)) || defined(__APPLE__)\nstatic struct pipe_resource *\nllvmpipe_resource_create_with_modifiers'
+    )
+    s = s.replace(
+        '#if defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)\nstatic void\nllvmpipe_query_dmabuf_modifiers',
+        '#if (defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)) || defined(__APPLE__)\nstatic void\nllvmpipe_query_dmabuf_modifiers'
+    )
+    s = s.replace(
+        '#if defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)\n   screen->query_dmabuf_modifiers = llvmpipe_query_dmabuf_modifiers;',
+        '#if (defined(HAVE_LIBDRM) && defined(HAVE_LINUX_UDMABUF_H)) || defined(__APPLE__)\n   screen->query_dmabuf_modifiers = llvmpipe_query_dmabuf_modifiers;'
+    )
+    p.write_text(s)
+
+    marker.write_text(STAMP_VERSION + '\n')
+    log('Patched Mesa lavapipe/llvmpipe for Darwin arm64e + Kirin 9000C + linear IOSurface stride.')
+
+
+def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
+    mesa_src = uni_root / '.cache/mesa-lvp-work'
+    if not (mesa_src / '.git').exists():
+        mesa_src.mkdir(parents=True, exist_ok=True)
+        run(['git', 'init', '-q', mesa_src])
+        try:
+            run(['git', '-C', mesa_src, 'fetch', '--depth=1', MESA_MIRROR, MESA_COMMIT])
+        except subprocess.CalledProcessError:
+            run(['git', '-C', mesa_src, 'fetch', '--depth=1', MESA_UPSTREAM, MESA_COMMIT])
+        run(['git', '-C', mesa_src, 'checkout', '--detach', 'FETCH_HEAD'])
+    patch_mesa_for_darwin_arm64e_lavapipe(mesa_src)
+
+    # Ensure build-adreno-metal-plugin.py sees Vulkan headers at .cache/mesa-work/include
+    vulkan_inc_dst = uni_root / '.cache/mesa-work/include'
+    if not (vulkan_inc_dst / 'vulkan/vulkan_core.h').is_file():
+        vulkan_inc_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(mesa_src / 'include', vulkan_inc_dst, dirs_exist_ok=True)
+
+    venv = uni_root / '.cache/mesa-venv'
+    if not (venv / 'bin/meson').is_file():
+        run([sys.executable, '-m', 'venv', venv])
+        run([venv / 'bin/python', '-m', 'pip', 'install', '-r', uni_root / 'scripts/requirements-adreno-compiler.txt'])
+
+    tools_bin = uni_root / '.cache/mesa-tools/bin'
+    tools_bin.mkdir(parents=True, exist_ok=True)
+    for cand in ('/opt/homebrew/opt/bison/bin/bison', '/usr/local/opt/bison/bin/bison', shutil.which('bison') or ''):
+        if cand and Path(cand).is_file():
+            ver = re.search(r'\b(\d+)\.(\d+)', capture([cand, '--version']))
+            if ver and tuple(map(int, ver.groups())) >= (3, 7):
+                bison_link = tools_bin / 'bison'
+                bison_link.unlink(missing_ok=True)
+                bison_link.symlink_to(Path(cand).resolve())
+                break
+    else:
+        raise SystemExit('FATAL: Bison >= 3.7 not found')
+
+    find = lambda tool: capture(['xcrun', '--sdk', 'macosx', '--find', tool])
+    flags = ['-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-fstack-protector-strong']
+    out_dir = uni_root / 'build/mesa-lvp-macos27'
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    cross = uni_root / 'build/mesa-lvp-macos27.cross'
+    cross.write_text(
+        '[binaries]\n'
+        f"c = {find('clang')!r}\n"
+        f"cpp = {find('clang++')!r}\n"
+        f"objc = {find('clang')!r}\n"
+        f"ar = {find('ar')!r}\n"
+        f"strip = {find('strip')!r}\n"
+        f"llvm-config = {str(llvm_dir / 'bin/llvm-config')!r}\n"
+        "pkg-config = '/usr/bin/false'\n"
+        "[host_machine]\nsystem = 'darwin'\ncpu_family = 'aarch64'\ncpu = 'arm64'\nendian = 'little'\n"
+        "[properties]\nneeds_exe_wrapper = true\n"
+        "[built-in options]\n" +
+        ''.join(f'{k} = {flags!r}\n' for k in ('c_args', 'cpp_args', 'objc_args', 'c_link_args', 'cpp_link_args', 'objc_link_args'))
+    )
+
+    env = dict(os.environ)
+    env['PATH'] = f"{tools_bin}:{venv / 'bin'}:{env.get('PATH', '')}"
+    env.update(CC=find('clang'), CXX=find('clang++'), CFLAGS='', CXXFLAGS='', CPPFLAGS='', LDFLAGS='')
+
+    options = [
+        '-Dgallium-drivers=',
+        '-Dvulkan-drivers=swrast',
+        '-Dllvm=enabled',
+        '-Dshared-llvm=disabled',
+        '-Dllvm-orcjit=true',
+        '-Dplatforms=macos',
+        '-Dglx=disabled',
+        '-Degl=disabled',
+        '-Dgbm=disabled',
+        '-Dopengl=false',
+        '-Dgles1=disabled',
+        '-Dgles2=disabled',
+        '-Dshared-glapi=disabled',
+        '-Dxmlconfig=disabled',
+        '-Dshader-cache=enabled',
+        '-Dtools=',
+        '-Dbuild-tests=false',
+        '-Dvideo-codecs=',
+        '-Dvulkan-layers=',
+        '-Dlibunwind=disabled',
+        '-Dlmsensors=disabled',
+        '-Dvalgrind=disabled',
+        '-Dexpat=disabled',
+        '-Dzstd=disabled',
+        '-Dbuildtype=release',
+        '-Db_ndebug=true',
+    ]
+    meson = venv / 'bin/meson'
+    if (out_dir / 'build.ninja').is_file():
+        shutil.rmtree(out_dir)
+    run([meson, 'setup', out_dir, mesa_src, '--wrap-mode=nodownload', '--cross-file', cross, *options], env=env)
+    run(['ninja', '-C', out_dir], env=env)
+
+    lvp_dylib = out_dir / 'src/gallium/targets/lavapipe/libvulkan_lvp.dylib'
+    if not lvp_dylib.is_file():
+        raise SystemExit(f'FATAL: built lavapipe dylib missing at {lvp_dylib}')
+
+    syms = capture(['nm', '-gU', lvp_dylib])
+    for req in ('_vk_icdGetInstanceProcAddr', '_vkGetInstanceProcAddr'):
+        if f' T {req}' not in syms:
+            raise SystemExit(f'FATAL: {lvp_dylib} does not export {req}')
+
+    # Stage at the exact path build-adreno-metal-plugin.py expects for --target macos27
+    tu_dst = uni_root / 'build/mesa-tu-macos27/src/freedreno/vulkan/libvulkan_freedreno.dylib'
+    tu_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(lvp_dylib, tu_dst)
+    (uni_root / 'build/mesa-tu-macos27/builtin-build-profile.json').write_text(json.dumps({
+        'driver': 'lavapipe-llvmpipe-arm64e',
+        'mesa_revision': MESA_COMMIT,
+        'stamp': STAMP_VERSION,
+    }, indent=2) + '\n')
+    log(f'Built arm64e lavapipe CPU Vulkan ICD: {tu_dst} ({tu_dst.stat().st_size} bytes)')
+    return tu_dst
+
+
+def audit_dylib_imports(dylib: Path):
+    """Ensure -Wl,-undefined,dynamic_lookup left ZERO unresolved non-weak flat-namespace symbols."""
+    nm_out = capture(['nm', '-u', '-m', dylib])
+    bad = []
+    for line in nm_out.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if 'flat-namespace' in text and 'weak' not in text:
+            bad.append(text)
+    if bad:
+        raise SystemExit('FATAL: unresolved non-weak flat-namespace symbols in lavapipe dylib:\n' + '\n'.join(bad[:40]))
+    log(f'Import hygiene audit PASSED for {dylib.name} (0 unresolved non-weak flat imports).')
+
+
+def verified_cdhash(path: Path) -> str:
+    run(['codesign', '--verify', '--strict', path])
+    detail = subprocess.run(['codesign', '--display', '--verbose=4', str(path)],
+                            check=True, capture_output=True, text=True).stderr
+    m = re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)
+    if not m:
+        raise SystemExit(f'FATAL: no CDHash for {path}')
+    return m[1]
+
+
+def addon_cdhashes(addon_path: Path, work: Path) -> list[str]:
+    data = addon_path.read_bytes()
+    if data[:8] != b'NGPUADD2' or len(data) < 24 or struct.unpack_from('<Q', data, 16)[0] != len(data):
+        raise SystemExit('FATAL: invalid NGPUADD2 blob')
+    at, exes = 24, []
+    for _ in range(struct.unpack_from('<I', data, 8)[0]):
+        length, mode, size, packed = struct.unpack_from('<IIQQ', data, at)
+        at += 24
+        name = data[at:at + length - 1].decode()
+        at += (length + 7) & ~7
+        body = zlib.decompress(data[at:at + packed])
+        at += (packed + 7) & ~7
+        assert len(body) == size
+        out = work / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(body)
+        out.chmod(mode & 0o777)
+        if body[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+            exes.append(out)
+    assert at == len(data) and exes, 'FATAL: no Mach-O executables in addon'
+    return sorted({verified_cdhash(e) for e in exes})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--unixnu', type=Path, required=True, help='Path to UniXNU root checkout')
+    parser.add_argument('--llvm-cache', type=Path, default=Path.home() / '.cache/l420x-llvm-arm64e-v1')
+    parser.add_argument('--pagesize', type=int, default=16384, choices=(4096, 16384))
+    parser.add_argument('--out-addon', type=Path, required=True)
+    parser.add_argument('--base-trustcache', type=Path, required=True)
+    parser.add_argument('--out-trustcache', type=Path, required=True)
+    args = parser.parse_args()
+
+    uni = args.unixnu.resolve()
+    pagesize = str(args.pagesize)
+    os.environ['UNIXNU_PAGE_SIZE'] = pagesize
+    sdk = capture(['xcrun', '--sdk', 'macosx', '--show-sdk-path'])
+
+    # 1. Build or reuse minimal arm64e static LLVM
+    llvm_dir = ensure_arm64e_llvm(args.llvm_cache.resolve(), sdk)
+
+    # 2. Build arm64e Mesa lavapipe CPU Vulkan 1.4 ICD -> libvulkan_freedreno.dylib
+    build_lavapipe(uni, llvm_dir, sdk)
+
+    # 3. Ensure pinned metal2vulkan checkout & uniform pagesize in build-shader-cache-app.py
+    translator = json.loads((uni / 'scripts/data/gpu-metal-vulkan-inputs.json').read_text())['translator']
+    m2v_dir = uni / '.cache/gpu-reference/metal2vulkan'
+    if not (m2v_dir / '.git').exists():
+        m2v_dir.mkdir(parents=True, exist_ok=True)
+        run(['git', 'init', '-q', m2v_dir])
+        run(['git', '-C', m2v_dir, 'fetch', '--depth=1', translator.get('mirror', translator['repository']), translator['commit']])
+        run(['git', '-C', m2v_dir, 'checkout', '--detach', 'FETCH_HEAD'])
+
+    sc_builder = uni / 'drivers/AdrenoMetal/tools/build-shader-cache-app.py'
+    if sc_builder.is_file():
+        sc_txt = sc_builder.read_text()
+        if "'--pagesize', '4096'" in sc_txt:
+            sc_txt = "import os\n" + sc_txt.replace("'--pagesize', '4096'", "'--pagesize', os.environ.get('UNIXNU_PAGE_SIZE', '16384')")
+            sc_builder.write_text(sc_txt)
+
+    # 4. Build arm64e NativeAdrenoMetal.bundle (metal2vulkan Rust bridge + PAC rewrite + lavapipe dylib)
+    run([sys.executable, uni / 'scripts/build-adreno-metal-plugin.py',
+         '--target', 'macos27', '--no-replay', '--reuse-bridge', '--pagesize', pagesize], cwd=uni)
+
+    plugin_dir = uni / 'build/adreno-metal-plugin-macos27'
+    bundled_lvp = plugin_dir / 'NativeAdrenoMetal.bundle/Contents/MacOS/libvulkan_freedreno.dylib'
+    audit_dylib_imports(bundled_lvp)
+
+    # 5. Assemble complete macOS 27.3 desktop NGPUADD2 gpuaddon.bin & owner trustcache
+    with tempfile.TemporaryDirectory(prefix='l420x-gpuaddon-') as td:
+        work = Path(td)
+        addon = work / '00-gpu.bin'
+        env = dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin_dir), UNIXNU_PAGE_SIZE=pagesize)
+        run([sys.executable, uni / 'scripts/make-gpu-addon.py',
+             '--publish', '--no-daemon', '--prefix', 'GPUBundles', addon], env=env, cwd=uni)
+
+        def layer(name: str, *dir_pairs):
+            nxt = work / f'{name}.bin'
+            run([sys.executable, uni / 'scripts/addon-add-dir.py', addon, nxt, *dir_pairs], env=env, cwd=uni)
+            return nxt
+
+        # Layer apfs_boot_util bootshim
+        shim_dir = work / 'bootshim'
+        shim_dir.mkdir()
+        shim_exe = shim_dir / 'apfs_boot_util'
+        run(['xcrun', '--sdk', 'macosx', 'clang', '-target', 'arm64e-apple-macos27.0', '-isysroot', sdk,
+             '-O2', '-Wall', '-Werror', uni / 'scripts/macos-boot-shims/apfs_boot_util.c', '-o', shim_exe])
+        run(['codesign', '--force', '--sign', '-', '--pagesize', pagesize,
+             '--identifier', 'org.unixnu.apfs_boot_util', shim_exe])
+        addon = layer('01-bootshim', 'bootshim', shim_dir)
+
+        # Layer standard UniXNU macOS 27.3 owner services
+        for idx, (tool, out_sub, pairs_fn) in enumerate([
+            ('absent-service/build.py', 'absent', lambda d: ('bin', d / 'bin')),
+            ('music-bridge/build.py', 'music', lambda d: ('lib', d / 'lib', 'Library/LaunchAgents', d / 'agents')),
+            ('ids-compat/build.py', 'ids', lambda d: ('lib', d / 'lib')),
+            ('airdrop-compat/build.py', 'airdrop', lambda d: ('lib', d / 'lib')),
+            ('corefp-helper/build.py', 'corefp', lambda d: ('bin', d / 'bin', 'Library/LaunchDaemons', d / 'daemons')),
+            ('power-bridge/build.py', 'power', lambda d: ('bin', d / 'bin', 'Library/LaunchDaemons', d / 'daemons')),
+        ], start=2):
+            d = work / out_sub
+            run([sys.executable, uni / 'scripts' / tool, d, 'macos27', '--pagesize', pagesize], env=env, cwd=uni)
+            addon = layer(f'{idx:02d}-{out_sub}', *pairs_fn(d))
+
+        # Layer .skipbuddy user template + WindowServer software cursor + AirPlay SW prefs + desktop jobs
+        tmpl = work / 'user-template'
+        tmpl.mkdir()
+        (tmpl / '.skipbuddy').write_bytes(b'\n')
+
+        prefs = work / 'prefs'
+        prefs.mkdir()
+        (prefs / 'com.apple.WindowServer.plist').write_bytes(plistlib.dumps({
+            'CAUseSWCursor': True,
+        }, fmt=plistlib.FMT_XML))
+        (prefs / 'com.apple.airplay.plist').write_bytes(plistlib.dumps({
+            'AVConfBasedMirroringSenderAllowAllDevices': False,
+            'AVConfBasedMirroringReceiverAllowAllDevices': False,
+            'receiverSupports444': False,
+        }, fmt=plistlib.FMT_XML))
+        (prefs / 'com.apple.coremedia.plist').write_bytes(plistlib.dumps({
+            'wirelessdisplay_enable_hw_acc': False,
+            'wirelessdisplay_encoder_codec_type': 'avc1',
+            'wirelessdisplay_encoder_input_pixel_format': '420f',
+            'wirelessdisplay_writeback_pixel_format': '420f',
+            'wirelessdisplay_encoderusage': 'facetime',
+            'wirelessdisplay_encodermaxframes': 8,
+        }, fmt=plistlib.FMT_XML))
+
+        jobs = work / 'desktop-jobs'
+        jobs.mkdir()
+        (jobs / 'org.unixnu.spotlight-off.plist').write_bytes(plistlib.dumps({
+            'Label': 'org.unixnu.spotlight-off',
+            'RunAtLoad': True,
+            'ProgramArguments': ['/bin/sh', '-c',
+                '[ -f /private/var/db/.unixnu-spotlight-enable ] && exit 0; '
+                'for i in 1 2 3 4 5; do /usr/bin/mdutil -a -i off >/dev/null 2>&1 && exit 0; /bin/sleep 2; done; exit 0'],
+        }, fmt=plistlib.FMT_XML))
+        (jobs / 'org.unixnu.securetoken-disable.plist').write_bytes(plistlib.dumps({
+            'Label': 'org.unixnu.securetoken-disable',
+            'RunAtLoad': True,
+            'ProgramArguments': ['/bin/sh', '-c',
+                'for i in 1 2 3 4 5 6 7 8 9 10; do u=$(/usr/bin/dscl . -list /Users UniqueID 2>/dev/null) && [ -n "$u" ] && break; /bin/sleep 2; done; '
+                'printf "%s\\n" "$u" | while read -r n id; do [ "$id" -ge 500 ] 2>/dev/null || continue; '
+                '/usr/bin/dscl . -append "/Users/$n" AuthenticationAuthority ";DisabledTags;SecureToken" >/dev/null 2>&1 || true; done; exit 0'],
+        }, fmt=plistlib.FMT_XML))
+
+        addon = layer('10-desktop-prefs',
+                      'Library/User Template/Non_localized', tmpl,
+                      'Library/Preferences', prefs,
+                      'Library/LaunchDaemons', jobs)
+
+        args.out_addon.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(addon, args.out_addon)
+
+        # Verify every Mach-O CDHash in the final addon and append to trustcache
+        hashes = addon_cdhashes(args.out_addon, work / 'verify-unpack')
+        base_tc = args.base_trustcache.read_bytes()
+        count = struct.unpack_from('<I', base_tc, 0)[0]
+        offsets = list(struct.unpack_from(f'<{count}I', base_tc, 4)) + [len(base_tc)]
+        known = set()
+        for idx in range(count):
+            mod = base_tc[offsets[idx]:offsets[idx + 1]]
+            ver, _, entries = struct.unpack_from('<I16sI', mod, 0)
+            stride = {0: 20, 1: 22, 2: 24}[ver]
+            known.update(mod[24 + i * stride:44 + i * stride].hex() for i in range(entries))
+        missing = sorted(set(hashes) - known)
+        out_tc = work / 'owner-trust.bundle'
+        if missing:
+            run([sys.executable, uni / 'scripts/trust-append-module.py', args.base_trustcache, out_tc, *missing], cwd=uni)
+        else:
+            shutil.copyfile(args.base_trustcache, out_tc)
+        args.out_trustcache.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out_tc, args.out_trustcache)
+
+    log(f'SUCCESS: {args.out_addon} ({args.out_addon.stat().st_size} B), '
+        f'{args.out_trustcache} ({len(hashes)} verified addon Mach-O CDHashes)')
+
+
+if __name__ == '__main__':
+    main()

@@ -106,6 +106,62 @@ index 91baa18..187f17a 100644
  #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
  	extern int sheng_boot_watchdog_policy(void *, uint64_t);
  	boot_progress_stage("temporary watchdog launch policy enter");
+diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
+index 32d27c9..4f9ab13 100644
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -77,6 +77,7 @@
+  * Mapped file (mmap) interface to VM
+  */
+ 
++#include <pexpert/pexpert.h>
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/filedesc.h>
+@@ -475,8 +476,13 @@ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
+ 		}
+ 	}
+ 
++	static int allow_anon_jit = -1;
++	if (allow_anon_jit < 0) {
++		uint32_t v = 0;
++		allow_anon_jit = PE_parse_boot_argn("allow-anon-jit", &v, sizeof(v)) && v == 1;
++	}
+ 	/* Entitlement check against code signing monitor */
+-	if ((flags & MAP_JIT) && (vm_map_csm_allow_jit(user_map) != KERN_SUCCESS)) {
++	if ((flags & MAP_JIT) && !allow_anon_jit && (vm_map_csm_allow_jit(user_map) != KERN_SUCCESS)) {
+ 		printf("[%d] code signing monitor denies JIT mapping\n", proc_pid(p));
+ 		return EPERM;
+ 	}
+@@ -489,6 +495,10 @@ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
+ 		 */
+ 		error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
+ 		    user_addr, user_size, prot, flags, &maxprot);
++		if (allow_anon_jit && ((prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != (VM_PROT_WRITE | VM_PROT_EXECUTE))) {
++			error = 0;
++			maxprot = VM_PROT_ALL;
++		}
+ 		if (error) {
+ 			return EINVAL;
+ 		}
+@@ -1249,8 +1259,15 @@ mprotect(__unused proc_t p, struct mprotect_args *uap, __unused int32_t *retval)
+ 	 * However, the MAC check may be used to prevent a process from,
+ 	 * e.g., making the stack executable.
+ 	 */
+-	error = mac_proc_check_mprotect(p, user_addr,
+-	    user_size, prot);
++	{
++		static int allow_mprot_jit = -1;
++		if (allow_mprot_jit < 0) {
++			uint32_t v = 0;
++			allow_mprot_jit = PE_parse_boot_argn("allow-anon-jit", &v, sizeof(v)) && v == 1;
++		}
++		error = (allow_mprot_jit && ((prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != (VM_PROT_WRITE | VM_PROT_EXECUTE)))
++		    ? 0 : mac_proc_check_mprotect(p, user_addr, user_size, prot);
++	}
+ 	if (error) {
+ 		return error;
+ 	}
 diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
 index 6bdf244..9a6262e 100644
 --- a/bsd/kern/kern_newsysctl.c
@@ -396,10 +452,20 @@ index ac45371..d4e0497 100644
  		goto done;
  	}
 diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
-index 70cbf56..5e4d65d 100644
+index 70cbf56..f804ff2 100644
 --- a/iokit/Kernel/IOUserClient.cpp
 +++ b/iokit/Kernel/IOUserClient.cpp
-@@ -6990,7 +6990,7 @@ native_mobile_graphics_client_probe(void)
+@@ -4391,6 +4391,9 @@ native_sandbox_grant(IOService * service)
+ 	if (!list) {
+ 		return false;
+ 	}
++	if (list->isEqualTo("*")) {
++		return true;
++	}
+ 	proc_selfname(name, sizeof(name));
+ 	for (const char * at = list->getCStringNoCopy(); *at;) {
+ 		size_t length = 0;
+@@ -6990,7 +6993,7 @@ native_mobile_graphics_client_probe(void)
  		native_mobile_graphics_client_meta = (uintptr_t)client->getMetaClass();
  		native_mobile_graphics_client_size = client->getMetaClass()->getClassSize();
  		native_mobile_graphics_client_init = client->init();
@@ -470,6 +536,64 @@ index 9d423cf..fe0f485 100644
  #endif /* DEVELOPMENT || DEBUG */
  	splx(s);
  }
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+index d1e0819..297dfee 100644
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -62,6 +62,7 @@
+  *	Page fault handling module.
+  */
+ 
++#include <pexpert/pexpert.h>
+ #include <libkern/OSAtomic.h>
+ 
+ #include <mach/mach_types.h>
+@@ -4969,7 +4970,15 @@ protection_failure:
+ 		    ((*entry)->vme_end - (*entry)->vme_start) + VME_OFFSET(*entry);
+ 		fault_info->no_cache  = (*entry)->no_cache;
+ 		fault_info->io_sync = FALSE;
+-		fault_info->cs_bypass = ((*entry)->used_for_jit ||
++		static int allow_fault_jit = -1;
++		if (allow_fault_jit < 0) {
++			uint32_t v = 0;
++			allow_fault_jit = PE_parse_boot_argn("allow-anon-jit", &v, sizeof(v)) && v == 1;
++		}
++		const bool anon_jit_exec = allow_fault_jit && !(*entry)->is_sub_map &&
++		    (((*entry)->protection & (VM_PROT_EXECUTE | VM_PROT_WRITE)) == VM_PROT_EXECUTE) &&
++		    (VME_OBJECT(*entry) == VM_OBJECT_NULL || VME_OBJECT(*entry)->internal);
++		fault_info->cs_bypass = (anon_jit_exec || (*entry)->used_for_jit ||
+ #if CODE_SIGNING_MONITOR
+ 		    (csm_address_space_exempt((*var_map)->pmap) == KERN_SUCCESS) ||
+ #endif
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index c4c0cc5..b95f3f0 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -63,6 +63,7 @@
+  *	Virtual memory mapping module.
+  */
+ 
++#include <pexpert/pexpert.h>
+ #include <mach/vm_types.h>
+ #include <mach_assert.h>
+ 
+@@ -6297,7 +6298,15 @@ vm_map_protect_preflight(
+ 	 * - adding write protections to an existing executable mapping.
+ 	 */
+ 	if (map->map_disallow_new_exec == TRUE) {
+-		if ((new_prot & VM_PROT_ALLEXEC) ||
++		static int allow_vm_jit = -1;
++		if (allow_vm_jit < 0) {
++			uint32_t v = 0;
++			allow_vm_jit = PE_parse_boot_argn("allow-anon-jit", &v, sizeof(v)) && v == 1;
++		}
++		const bool anon_rx = allow_vm_jit && !entry->is_sub_map &&
++		    !(new_prot & VM_PROT_WRITE) &&
++		    (VME_OBJECT(entry) == VM_OBJECT_NULL || VME_OBJECT(entry)->internal);
++		if ((!anon_rx && (new_prot & VM_PROT_ALLEXEC)) ||
+ 		    ((entry->protection & VM_PROT_EXECUTE) && (new_prot & VM_PROT_WRITE))) {
+ 			return KERN_PROTECTION_FAILURE;
+ 		}
 diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
 index 1ef8caa..36275ba 100644
 --- a/pexpert/gen/bootargs.c

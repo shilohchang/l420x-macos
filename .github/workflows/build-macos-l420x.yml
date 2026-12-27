@@ -42,6 +42,9 @@ jobs:
             drivers/ArmDTPlatform \
             drivers/DarwinBoot \
             drivers/RamBlock \
+            drivers/AdrenoMetal \
+            drivers/Adreno740 \
+            kits/AdrenoPM4 \
             kits/XnuPrelink
 
       - name: Add L420x board symbol stubs & remove sheng-only PMGR hunk
@@ -107,19 +110,38 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install host build tools
+      - name: Install host build tools & Rust 1.98.0 (arm64e build-std)
         run: |
-          brew install llvm lld dtc cmake ninja pkgconf bison zstd blacktop/tap/ipsw
+          brew install llvm lld dtc cmake ninja pkgconf bison zstd glslang blacktop/tap/ipsw
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
           if [ ! -d "$DEVELOPER_DIR" ]; then
             echo "Installed Xcodes:"
             ls -d /Applications/Xcode*.app
             exit 1
           fi
           xcodebuild -version
+
+      - name: Cache minimal arm64e LLVM & metal2vulkan Rust bridge
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/l420x-llvm-arm64e-v1
+            ~/.cargo/registry
+            ~/.cargo/git
+            UniXNU/build/adreno-metal-bridge
+            UniXNU/build/m2v-target
+          key: l420x-m2v-lvp-macos27-v1-${{ hashFiles('repo/UniXNU-l420x/scripts/build-l420x-lavapipe-addon.py') }}
+          restore-keys: |
+            l420x-m2v-lvp-macos27-v1-
 
       - name: Configure and fetch macOS 27.3 sources
         env:
@@ -167,8 +189,15 @@ jobs:
           shutil.copyfile(gen["trust_cache"], dst / "kernel.macho.trustcache")
           if gen.get("gpu_addon"):
               shutil.copyfile(gen["gpu_addon"], dst / "kernel.macho.gpuaddon")
-          print("Packaged runtime payloads:", [p.name for p in sorted(dst.iterdir())])
+          print("Packaged base runtime payloads:", [p.name for p in sorted(dst.iterdir())])
           PY
+
+          python3 ../repo/UniXNU-l420x/scripts/build-l420x-lavapipe-addon.py \
+            --unixnu . \
+            --pagesize 16384 \
+            --out-addon "$BUNDLE/Payloads/kernel.macho.gpuaddon" \
+            --base-trustcache "$BUNDLE/Payloads/kernel.macho.trustcache" \
+            --out-trustcache "$BUNDLE/Payloads/kernel.macho.trustcache"
 
           if [ "${{ inputs.panic_screen }}" = "true" ]; then
             mkdir -p /tmp/fake-uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib
@@ -230,7 +259,16 @@ jobs:
           type = "xnu"
           path = "Payloads/kernel.macho"
           initrd = "Payloads/scratch-data.img"
-          args = "-v vc-text=1 exec-log=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 debug=0x14e keepsyms=1"
+          args = "-v vc-text=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 debug=0x14e keepsyms=1"
+          enabled = true
+
+          [[entry]]
+          id = "macos-verbose"
+          title = "Boot macOS 27.3 Desktop (Keep Live Text Log)"
+          type = "xnu"
+          path = "Payloads/kernel.macho"
+          initrd = "Payloads/scratch-data.img"
+          args = "-v vc-text=1 keep-vc-text=1 exec-log=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 debug=0x14e keepsyms=1"
           enabled = true
 
           [[entry]]
