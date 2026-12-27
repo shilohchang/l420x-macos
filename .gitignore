@@ -5,6 +5,10 @@ UniXNU-kirin9000c-common/
 # Large binaries and local build outputs
 l420x_hwinfo.tar.gz
 usb_stage/
+usb_images/
+macos27_artifact*/
+__pycache__/
+*.pyc
 out/
 *.dtb
 *.adt
