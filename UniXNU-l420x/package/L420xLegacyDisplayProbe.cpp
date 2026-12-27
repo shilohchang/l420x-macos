@@ -919,4 +919,17 @@ void native_legacy_display_late_probe(void) {
     native_legacy_stage = 8;
     native_legacy_display_checkpoint();
 }
+
+// Pre-launchd display publication barrier: ensures IOMobileFramebufferLegacy finishes publishing
+// before launchd starts WindowServer.
+extern "C" void l420x_wait_display_ready(uint32_t timeout_ms) {
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("offline-legacy-register", &enabled, sizeof(enabled)) || enabled != 1) return;
+    if (!timeout_ms) timeout_ms = 3000u;
+    for (uint32_t elapsed = 0; elapsed < timeout_ms; elapsed += 10u) {
+        const uint32_t st = __atomic_load_n(&native_legacy_stage, __ATOMIC_ACQUIRE);
+        if (st >= 8u) return;
+        IOSleep(10);
+    }
+}
 }

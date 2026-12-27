@@ -1,1 +1,2 @@
-# Huawei Qingyun L420x XNU patch series (empty during initial bring-up)
+# Huawei Qingyun L420x XNU-12377 (macOS 27.3 / Darwin 26) device patch series
+darwin26-userspace-parity.patch

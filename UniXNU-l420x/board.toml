@@ -53,11 +53,14 @@ loader = "EFI\\UniXNU\\Drivers\\DarwinBoot.efi"
 title = "macOS 27.3 on L420x (Kirin 9000C)"
 kernel_args = [
   "-v",
+  "vc-text=1",
+  "exec-log=1",
   "serial=3",
   "timebase-hz=24000000",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
+  "vm_compression_limit=163840",
   "acm_fastsim=1",
   "aks=1",
   "aks-sls=3",
@@ -78,6 +81,8 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "fb-bgra=1",
   "ca-triple-buffer=1",
+  "vsync=60",
+  "vsync-fixed=1",
   "usb=1",
   "debug=0x14e",
   "keepsyms=1",

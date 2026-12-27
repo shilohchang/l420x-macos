@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
@@ -133,12 +134,19 @@ jobs:
       - name: Build macOS 27.3 (arm64e) XNU kernel and desktop runtime
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           UNIXNU_DATA_GIB: "3"
           UNIXNU_LAB_USER: "icy"
           UNIXNU_LAB_PASSWORD: "1"
         run: |
+          SEED_ARGS="--init-data"
+          if gh run download 52081530419 -n l420x-macos27-kernel -D /tmp/prev-bundle 2>/dev/null && \
+             [ -f /tmp/prev-bundle/Payloads/scratch-data.img ]; then
+            echo "Reusing verified 3 GiB Data seed (user icy) from run 52081530419 (skips 10.6 GB OS image download)!"
+            SEED_ARGS="--data-ramdisk /tmp/prev-bundle/Payloads/scratch-data.img"
+          fi
           cd UniXNU
-          ./unixnu build runtime kernel --os macos-27 --init-data
+          ./unixnu build runtime kernel --os macos-27 $SEED_ARGS
 
       - name: Package L420x macOS 27.3 USB kernel & runtime bundle
         run: |
@@ -222,7 +230,7 @@ jobs:
           type = "xnu"
           path = "Payloads/kernel.macho"
           initrd = "Payloads/scratch-data.img"
-          args = "-v serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 fb-bgra=1 ca-triple-buffer=1 usb=1 debug=0x14e keepsyms=1"
+          args = "-v vc-text=1 exec-log=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 debug=0x14e keepsyms=1"
           enabled = true
 
           [[entry]]

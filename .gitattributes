@@ -1,0 +1,7 @@
+*.patch text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*series* text eol=lf
+*defconfig* text eol=lf
