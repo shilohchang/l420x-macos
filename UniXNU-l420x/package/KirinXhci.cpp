@@ -119,6 +119,8 @@ static void invalidateInboundBufs() {
     }
 }
 
+static void makePageUncached(uint64_t pa, size_t len);
+
 static void uncacheCommandTargets() {
     if (!gCrcrPa || !pmap_valid_address(gCrcrPa)) return;
     const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
