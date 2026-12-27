@@ -94,6 +94,112 @@ static uint64_t gCrcrPa  = 0;
 static uint64_t gErstbaPa = 0;
 static uint64_t gEventRingPa = 0;
 static uint32_t gEventRingBytes = 0;
+static bool gCtx64 = true; // HCCPARAMS1.CSZ (bit 2): true on Kirin 9000C (0x0228ffed)
+
+struct InFlightBuf {
+    uint64_t pa;
+    uint32_t len;
+};
+static InFlightBuf gInBufs[32];
+static volatile uint32_t gInBufCount = 0;
+
+static void trackInboundBuf(uint64_t pa, uint32_t len) {
+    if (!pa || !len || len > 1048576u || !pmap_valid_address(pa)) return;
+    const uint32_t idx = __atomic_fetch_add(&gInBufCount, 1u, __ATOMIC_RELAXED) & 31u;
+    gInBufs[idx] = {pa, len};
+}
+
+static void invalidateInboundBufs() {
+    const uint32_t n = __atomic_load_n(&gInBufCount, __ATOMIC_ACQUIRE);
+    const uint32_t cnt = n < 32u ? n : 32u;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        if (gInBufs[i].pa && gInBufs[i].len) {
+            cacheInvPa(gInBufs[i].pa, gInBufs[i].len);
+        }
+    }
+}
+
+static void uncacheCommandTargets() {
+    if (!gCrcrPa || !pmap_valid_address(gCrcrPa)) return;
+    const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
+    const uint64_t *dcbaa = (gDcbaaPa && pmap_valid_address(gDcbaaPa))
+        ? reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa)) : nullptr;
+    const uint32_t ctxStride = gCtx64 ? 64u : 32u;
+    for (uint32_t i = 0; i < 256u; ++i) {
+        const uint32_t w3 = ring[i * 4u + 3u];
+        const uint32_t trbType = (w3 >> 10) & 0x3fu;
+        if (trbType == 0u) break;
+        const uint64_t ptr = static_cast<uint64_t>(ring[i * 4u + 0u]) |
+                             (static_cast<uint64_t>(ring[i * 4u + 1u]) << 32);
+        if (trbType == 11u || trbType == 12u || trbType == 13u) {
+            // Address Device / Configure Endpoint / Evaluate Context -> Input Context + Device Context + Transfer Rings
+            const uint64_t inCtxPa = ptr & ~15ull;
+            if (inCtxPa && pmap_valid_address(inCtxPa)) {
+                makePageUncached(inCtxPa, 4096u);
+                const uint8_t *inCtx = reinterpret_cast<const uint8_t *>(phystokv(inCtxPa));
+                // Endpoint contexts start at index 2 (0=InputCtrl, 1=Slot, 2..32=EP0..EP30)
+                for (uint32_t ep = 0; ep < 31u; ++ep) {
+                    const uint32_t off = (2u + ep) * ctxStride;
+                    if (off + 16u > 4096u) break;
+                    const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(inCtx + off);
+                    const uint64_t trDeq = (static_cast<uint64_t>(epCtx[2]) |
+                                            (static_cast<uint64_t>(epCtx[3]) << 32)) & ~15ull;
+                    if (trDeq && pmap_valid_address(trDeq)) {
+                        makePageUncached(trDeq, 16384u);
+                    }
+                }
+            }
+            const uint32_t slot = w3 >> 24;
+            if (dcbaa && slot >= 1u && slot <= 64u) {
+                const uint64_t devCtxPa = dcbaa[slot] & ~63ull;
+                if (devCtxPa && pmap_valid_address(devCtxPa)) {
+                    makePageUncached(devCtxPa, 4096u);
+                }
+            }
+        } else if (trbType == 16u) {
+            // Set TR Dequeue Pointer
+            const uint64_t trPa = ptr & ~15ull;
+            if (trPa && pmap_valid_address(trPa)) {
+                makePageUncached(trPa, 16384u);
+            }
+        }
+    }
+}
+
+static void syncEndpointTransferBuffers(uint32_t slot, uint32_t target) {
+    const uint32_t dci = target & 0x1fu;
+    if (!slot || slot > 64u || !dci || !gDcbaaPa || !pmap_valid_address(gDcbaaPa)) return;
+    const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
+    const uint64_t devCtxPa = dcbaa[slot] & ~63ull;
+    if (!devCtxPa || !pmap_valid_address(devCtxPa)) return;
+    makePageUncached(devCtxPa, 4096u);
+    const uint32_t ctxStride = gCtx64 ? 64u : 32u;
+    const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(
+        reinterpret_cast<const uint8_t *>(phystokv(devCtxPa)) + dci * ctxStride);
+    const uint64_t trDeq = (static_cast<uint64_t>(epCtx[2]) |
+                            (static_cast<uint64_t>(epCtx[3]) << 32)) & ~15ull;
+    if (!trDeq || !pmap_valid_address(trDeq)) return;
+    const uint64_t trPage = trDeq & ~16383ull;
+    makePageUncached(trPage, 16384u);
+    const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(trPage));
+    const uint32_t maxTrbs = 16384u / 16u;
+    for (uint32_t i = 0; i < maxTrbs; ++i) {
+        const uint32_t w2 = ring[i * 4u + 2u];
+        const uint32_t w3 = ring[i * 4u + 3u];
+        const uint32_t trbType = (w3 >> 10) & 0x3fu;
+        // Type 1 = Normal, Type 3 = Data Stage (skip Immediate Data IDT bit 6)
+        if ((trbType == 1u || trbType == 3u) && !(w3 & (1u << 6))) {
+            const uint32_t len = w2 & 0x1ffffu;
+            const uint64_t bufPa = static_cast<uint64_t>(ring[i * 4u + 0u]) |
+                                   (static_cast<uint64_t>(ring[i * 4u + 1u]) << 32);
+            if (bufPa && len && pmap_valid_address(bufPa)) {
+                cacheCleanInvPa(bufPa, len);
+                const bool isIn = (trbType == 3u) ? ((w3 & (1u << 16)) != 0u) : ((dci & 1u) != 0u);
+                if (isIn) trackInboundBuf(bufPa, len);
+            }
+        }
+    }
+}
 
 static void makePageUncached(uint64_t pa, size_t len) {
     if (!pa || !len || !pmap_valid_address(pa)) return;
@@ -170,6 +276,7 @@ class KirinXhciNub : public IOService {
         if (gEventRingPa && gEventRingBytes) {
             cacheInvPa(gEventRingPa, gEventRingBytes);
         }
+        invalidateInboundBufs();
         if (self && self->action) {
             self->action(self->target, self->refcon, self, 0);
         }
@@ -367,8 +474,13 @@ public:
     }
 
     IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
-        // Only clean outbound CPU writes (DCBAA / Command Ring); never touch Event Ring here!
+        // Ensure all DMA control/ring structures and transfer buffers are coherent before ringing doorbell.
         flushCoreRings(false);
+        if (slot == 0u) {
+            uncacheCommandTargets();
+        } else {
+            syncEndpointTransferBuffers(slot, target);
+        }
         __asm__ volatile("dmb oshst" ::: "memory");
         const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
         if (result == kIOReturnSuccess) {
@@ -542,6 +654,7 @@ extern "C" bool kirin_xhci_publish(void) {
     const uint32_t hcs1 = gXhciRegs.va[1];
     const uint32_t hcc1 = gXhciRegs.va[0x10 / 4];
     gCapLen = cap0 & 0xffu;
+    gCtx64  = (hcc1 & (1u << 2)) != 0u;
     gDbOff  = gXhciRegs.va[0x14 / 4] & ~0x3u;
     gRtsOff = gXhciRegs.va[0x18 / 4] & ~0x1fu;
     IOLog("l420x-usb: xHCI mapped at 0x%llx cap=0x%08x hcs1=0x%08x hcc1=0x%08x dboff=0x%x rtsoff=0x%x (slots=%u intrs=%u ports=%u)\n",
