@@ -88,7 +88,7 @@ static bool gCtx64 = true; // HCCPARAMS1.CSZ (bit 2): true on Kirin 9000C (0x022
 static uint32_t gSeenCmdSig[256] = {};
 static uint64_t gSlotDevCtxPa[65] = {};
 static uint64_t gEpRingPa[65][32] = {};
-static uint64_t gEpInitDeq[65][32] = {};
+static uint64_t gEpSoftDeq[65][32] = {};
 
 struct InFlightBuf {
     uint64_t pa;
@@ -254,7 +254,8 @@ static void syncCommandDoorbell() {
                         if (slot >= 1u && slot <= 64u) {
                             gEpRingPa[slot][dci] = trPage;
                             if (inCtrl[1] & (1u << dci)) {
-                                gEpInitDeq[slot][dci] = rawDeq;
+                                clearInboundBufsForEp(slot, dci);
+                                gEpSoftDeq[slot][dci] = rawDeq & ~14ull;
                             }
                         }
                         cacheCleanInvPa(trPage, 16384u);
@@ -279,6 +280,16 @@ static void syncCommandDoorbell() {
             if (slot >= 1u && slot <= 64u) {
                 clearInboundBufsForEp(slot, 0u);
                 gSlotDevCtxPa[slot] = 0;
+                for (uint32_t d = 0; d < 32u; ++d) {
+                    gEpRingPa[slot][d] = 0;
+                    gEpSoftDeq[slot][d] = 0;
+                }
+            }
+        } else if (trbType == 14u || trbType == 15u) {
+            // Reset Endpoint (14) / Stop Endpoint (15)
+            const uint32_t dci = (w3 >> 16) & 0x1fu;
+            if (slot >= 1u && slot <= 64u && dci >= 1u && dci < 32u) {
+                clearInboundBufsForEp(slot, dci);
             }
         } else if (trbType == 16u) {
             // Set TR Dequeue Pointer
@@ -287,8 +298,9 @@ static void syncCommandDoorbell() {
             if (trDeq && pmap_valid_address(trDeq)) {
                 const uint64_t trPage = trDeq & ~16383ull;
                 if (slot >= 1u && slot <= 64u && dci >= 1u && dci < 32u) {
+                    clearInboundBufsForEp(slot, dci);
                     gEpRingPa[slot][dci] = trPage;
-                    gEpInitDeq[slot][dci] = ptr & ~14ull;
+                    gEpSoftDeq[slot][dci] = ptr & ~14ull;
                 }
                 cacheCleanInvPa(trPage, 16384u);
             }
@@ -306,23 +318,21 @@ static void syncEndpointDoorbell(uint32_t slot, uint32_t target) {
         devCtxPa = dcbaa[slot] & ~63ull;
         gSlotDevCtxPa[slot] = devCtxPa;
     }
-    uint64_t rawDeq = 0;
-    if (devCtxPa && pmap_valid_address(devCtxPa)) {
+    // NOTE: Per xHCI 6.2.3, Output Endpoint Context TR Dequeue Pointer in DRAM is NOT updated
+    // while an endpoint remains Running, and AppleUSBXHCI recycles completed 16-TRB request chunks
+    // immediately. Track our own software cursor gEpSoftDeq[slot][dci] to the Enqueue stop point!
+    uint64_t rawDeq = gEpSoftDeq[slot][dci];
+    if (!(rawDeq & ~15ull) && devCtxPa && pmap_valid_address(devCtxPa)) {
         cacheInvPa(devCtxPa, 4096u);
         const uint32_t ctxStride = gCtx64 ? 64u : 32u;
         const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(
             reinterpret_cast<const uint8_t *>(phystokv(devCtxPa)) + dci * ctxStride);
         rawDeq = static_cast<uint64_t>(epCtx[2]) | (static_cast<uint64_t>(epCtx[3]) << 32);
     }
-    if (!(rawDeq & ~15ull)) {
-        rawDeq = gEpInitDeq[slot][dci];
-    }
     uint64_t curPa = rawDeq & ~15ull;
     uint32_t cycle = static_cast<uint32_t>(rawDeq & 1ull);
 
-    clearInboundBufsForEp(slot, dci);
-
-    uint64_t dirtyPages[4] = {};
+    uint64_t dirtyPages[8] = {};
     uint32_t dirtyPageCount = 0;
     auto markRingPage = [&](uint64_t p) {
         if (!p || !pmap_valid_address(p)) return;
@@ -330,27 +340,31 @@ static void syncEndpointDoorbell(uint32_t slot, uint32_t target) {
         for (uint32_t k = 0; k < dirtyPageCount; ++k) {
             if (dirtyPages[k] == pg) return;
         }
-        if (dirtyPageCount < 4u) dirtyPages[dirtyPageCount++] = pg;
+        if (dirtyPageCount < 8u) dirtyPages[dirtyPageCount++] = pg;
+        else cacheCleanInvPa(pg, 16384u);
     };
 
     if (curPa && pmap_valid_address(curPa)) {
-        for (uint32_t step = 0; step < 256u; ++step) {
+        for (uint32_t step = 0; step < 1024u; ++step) {
             if (!curPa || !pmap_valid_address(curPa)) break;
             markRingPage(curPa);
             uint32_t *trb = reinterpret_cast<uint32_t *>(phystokv(curPa));
             const uint32_t w3 = trb[3];
-            if ((w3 & 1u) != cycle) break; // Reached Enqueue Pointer!
+            if ((w3 & 1u) != cycle) {
+                break; // Reached Enqueue Pointer!
+            }
             const uint32_t trbType = (w3 >> 10) & 0x3fu;
+            const uint32_t w2 = trb[2];
+            // Clamp Interrupter Target [31:22] to 0 on ALL TRBs (including Link & Event Data TRBs!)
+            // for Kirin 9000C DWC3 (MaxIntrs=1) so every event routes to ir0.
+            if ((w2 & (0x3ffu << 22)) != 0u) {
+                trb[2] = w2 & ~(0x3ffu << 22);
+            }
             if (trbType == 6u) {
                 // Link TRB
                 if (w3 & 2u) cycle ^= 1u;
                 curPa = (static_cast<uint64_t>(trb[0]) | (static_cast<uint64_t>(trb[1]) << 32)) & ~15ull;
                 continue;
-            }
-            const uint32_t w2 = trb[2];
-            // Clamp Interrupter Target [31:22] to 0 for Kirin 9000C DWC3 (MaxIntrs=1)
-            if ((w2 & (0x3ffu << 22)) != 0u) {
-                trb[2] = w2 & ~(0x3ffu << 22);
             }
             // Normal (1), Data Stage (3), Isoch (5) without Immediate Data (IDT bit 6)
             if ((trbType == 1u || trbType == 3u || trbType == 5u) && !(w3 & (1u << 6))) {
@@ -365,6 +379,9 @@ static void syncEndpointDoorbell(uint32_t slot, uint32_t target) {
                 }
             }
             curPa += 16ull;
+        }
+        if (curPa) {
+            gEpSoftDeq[slot][dci] = curPa | (cycle & 1u);
         }
     } else if (gEpRingPa[slot][dci]) {
         markRingPage(gEpRingPa[slot][dci]);
@@ -761,7 +778,22 @@ static void usbEnumMonitor(void *, wait_result_t) {
                       e->getName() ? e->getName() : "?");
             }
         }
-        IOLog("l420x-usb: monitor round=%u devices=%u irqs=%u\n", round, count, gIrqCount);
+        OSDictionary *mediaMatch = IOService::serviceMatching("IOMedia");
+        OSIterator *mediaIt = mediaMatch ? IOService::getMatchingServices(mediaMatch) : nullptr;
+        uint32_t mediaCount = 0;
+        while (OSObject *mObj = mediaIt ? mediaIt->getNextObject() : nullptr) {
+            ++mediaCount;
+            IORegistryEntry *me = OSDynamicCast(IORegistryEntry, mObj);
+            OSString *uuid = me ? OSDynamicCast(OSString, me->getProperty("UUID")) : nullptr;
+            if (round == 1u && me) {
+                IOLog("l420x-usb: IOMedia #%u name=%s uuid=%s\n",
+                      mediaCount, me->getName() ? me->getName() : "?",
+                      uuid ? uuid->getCStringNoCopy() : "-");
+            }
+        }
+        OSSafeReleaseNULL(mediaIt);
+        OSSafeReleaseNULL(mediaMatch);
+        IOLog("l420x-usb: monitor round=%u devices=%u media=%u irqs=%u\n", round, count, mediaCount, gIrqCount);
         if (round == 0u && gXhciRegs.va) {
             const volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
             IOLog("l420x-usb: portsc1=0x%08x portsc2=0x%08x sts=0x%08x\n",
