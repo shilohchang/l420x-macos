@@ -170,7 +170,7 @@ jobs:
           scale = 0
           logo = true
           layout = "landscape"
-          console = "text"
+          console = "graphics"
           theme = "oc-like"
 
           [[driver]]

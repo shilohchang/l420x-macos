@@ -272,11 +272,10 @@ static bool gLineAttached = false;
 
 class KirinXhciNub : public IOService {
     OSDeclareDefaultStructors(KirinXhciNub)
-    static constexpr int kMaxSources = 3;
-    IOInterruptAction action[kMaxSources] = {};
-    OSObject *target[kMaxSources] = {};
-    void *refcon[kMaxSources] = {};
-    bool enabled[kMaxSources] = {};
+    IOInterruptAction action = nullptr;
+    OSObject *target = nullptr;
+    void *refcon = nullptr;
+    bool enabled = false;
 
     static void primaryIrq(void *) {
         KirinXhciNub *self = gActiveNub;
@@ -285,67 +284,75 @@ class KirinXhciNub : public IOService {
             cacheInvPa(gEventRingPa, gEventRingBytes);
         }
         invalidateInboundBufs();
-        if (self && self->action[0]) {
-            self->action[0](self->target[0], self->refcon[0], self, 0);
+        if (self && self->action) {
+            self->action(self->target, self->refcon, self, 0);
+        }
+        // Clear xHCI USBSTS.EINT (bit 3, RW1C) after AppleUSBXHCI's filter has run so
+        // DWC3 de-asserts the level-triggered GICv3 SPI 172 instead of storming 5000+ times
+        // before the workloop runs on our single CPU core.
+        if (gXhciRegs.va && gCapLen >= 0x20u) {
+            volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
+            if (op[1] & (1u << 3)) {
+                op[1] = (1u << 3);
+                mmioBarrier();
+            }
         }
     }
 
     void syncMask() {
         if (gActiveNub == this) {
-            armcpu_spi_mask(kXhciIrq, !enabled[0]);
+            armcpu_spi_mask(kXhciIrq, !enabled);
         }
     }
 
 public:
     IOReturn getInterruptType(int source, int *type) override {
-        if (source < 0 || source >= kMaxSources || !type) return kIOReturnNoInterrupt;
+        if (source != 0 || !type) return kIOReturnNoInterrupt;
         *type = kIOInterruptTypeLevel;
         return kIOReturnSuccess;
     }
 
     IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
-        if (source < 0 || source >= kMaxSources || !handler) return kIOReturnNoInterrupt;
-        if (action[source]) return kIOReturnNoResources;
-        target[source] = owner;
-        refcon[source] = context;
-        action[source] = handler;
-        enabled[source] = false;
+        if (source != 0 || !handler) return kIOReturnNoInterrupt;
+        if (action) return kIOReturnNoResources;
+        target = owner;
+        refcon = context;
+        action = handler;
+        enabled = false;
         __asm__ volatile("dmb ish" ::: "memory");
-        if (source == 0) {
-            gActiveNub = this;
-            if (!gLineAttached) {
-                if (armcpu_spi_attach(kXhciIrq, false, primaryIrq, nullptr, nullptr, nullptr) != kIOReturnSuccess) {
-                    action[0] = nullptr;
-                    return kIOReturnNoResources;
-                }
-                gLineAttached = true;
+        gActiveNub = this;
+        if (!gLineAttached) {
+            if (armcpu_spi_attach(kXhciIrq, false, primaryIrq, nullptr, nullptr, nullptr) != kIOReturnSuccess) {
+                action = nullptr;
+                return kIOReturnNoResources;
             }
-            syncMask();
+            gLineAttached = true;
         }
+        syncMask();
         return kIOReturnSuccess;
     }
 
     IOReturn unregisterInterrupt(int source) override {
-        if (source < 0 || source >= kMaxSources) return kIOReturnNoInterrupt;
-        enabled[source] = false;
-        if (source == 0) syncMask();
-        action[source] = nullptr;
-        target[source] = nullptr;
-        refcon[source] = nullptr;
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = false;
+        syncMask();
+        action = nullptr;
+        target = nullptr;
+        refcon = nullptr;
         return kIOReturnSuccess;
     }
 
     IOReturn enableInterrupt(int source) override {
-        if (source < 0 || source >= kMaxSources) return kIOReturnNoInterrupt;
-        enabled[source] = true;
-        if (source == 0) syncMask();
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = true;
+        syncMask();
         return kIOReturnSuccess;
     }
 
     IOReturn disableInterrupt(int source) override {
-        if (source < 0 || source >= kMaxSources) return kIOReturnNoInterrupt;
-        enabled[source] = false;
-        if (source == 0) syncMask();
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = false;
+        syncMask();
         return kIOReturnSuccess;
     }
 };
