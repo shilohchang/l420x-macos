@@ -25,8 +25,6 @@ int armcpu_spi_attach(uint32_t intid, bool edge, void (*fn)(void *), void *arg, 
 int armcpu_spi_mask(uint32_t intid, bool masked);
 vm_offset_t phystokv(uint64_t pa);
 boolean_t pmap_valid_address(uint64_t pa);
-unsigned int pmap_cache_attributes(ppnum_t pn);
-void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr);
 }
 
 namespace {
@@ -36,17 +34,6 @@ constexpr uint64_t kXhciSize = 0x8000ULL;
 constexpr uint32_t kXhciIrq  = 172u; // GICv3 INTID 172 (SPI 140, Level ActiveHigh)
 
 static inline void mmioBarrier() {
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-
-static void cacheCleanPa(uint64_t pa, size_t len) {
-    if (!pa || !len || !pmap_valid_address(pa)) return;
-    const uintptr_t start = static_cast<uintptr_t>(phystokv(pa)) & ~63ull;
-    const uintptr_t end   = (static_cast<uintptr_t>(phystokv(pa)) + len + 63ull) & ~63ull;
-    __asm__ volatile("dsb ish" ::: "memory");
-    for (uintptr_t a = start; a < end; a += 64u) {
-        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
-    }
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -94,178 +81,297 @@ static uint64_t gCrcrPa  = 0;
 static uint64_t gErstbaPa = 0;
 static uint64_t gEventRingPa = 0;
 static uint32_t gEventRingBytes = 0;
+static uint32_t gErDeqIdx = 0;
+static uint32_t gErCycle  = 1;
 static bool gCtx64 = true; // HCCPARAMS1.CSZ (bit 2): true on Kirin 9000C (0x0228ffed)
+
+static uint32_t gSeenCmdSig[256] = {};
+static uint64_t gSlotDevCtxPa[65] = {};
+static uint64_t gEpRingPa[65][32] = {};
+static uint64_t gEpInitDeq[65][32] = {};
 
 struct InFlightBuf {
     uint64_t pa;
     uint32_t len;
+    uint8_t  slot;
+    uint8_t  dci;
 };
-static InFlightBuf gInBufs[32];
-static volatile uint32_t gInBufCount = 0;
+static InFlightBuf gInBufs[64] = {};
 
-static void trackInboundBuf(uint64_t pa, uint32_t len) {
-    if (!pa || !len || len > 1048576u || !pmap_valid_address(pa)) return;
-    const uint32_t idx = __atomic_fetch_add(&gInBufCount, 1u, __ATOMIC_RELAXED) & 31u;
-    gInBufs[idx] = {pa, len};
-}
-
-static void invalidateInboundBufs() {
-    const uint32_t n = __atomic_load_n(&gInBufCount, __ATOMIC_ACQUIRE);
-    const uint32_t cnt = n < 32u ? n : 32u;
-    for (uint32_t i = 0; i < cnt; ++i) {
-        if (gInBufs[i].pa && gInBufs[i].len) {
-            cacheInvPa(gInBufs[i].pa, gInBufs[i].len);
+static void clearInboundBufsForEp(uint32_t slot, uint32_t dci) {
+    for (uint32_t i = 0; i < 64u; ++i) {
+        if (gInBufs[i].len && gInBufs[i].slot == slot && (dci == 0u || gInBufs[i].dci == dci)) {
+            gInBufs[i].len = 0;
+            gInBufs[i].pa = 0;
         }
     }
 }
 
-static void makePageUncached(uint64_t pa, size_t len);
+static void trackInboundBuf(uint32_t slot, uint32_t dci, uint64_t pa, uint32_t len) {
+    if (!pa || !len || len > 1048576u || !pmap_valid_address(pa)) return;
+    for (uint32_t i = 0; i < 64u; ++i) {
+        if (gInBufs[i].len == 0u) {
+            gInBufs[i] = {pa, len, static_cast<uint8_t>(slot), static_cast<uint8_t>(dci)};
+            return;
+        }
+    }
+    // Fallback overwrite if all 64 slots are occupied
+    static uint32_t rr = 0;
+    gInBufs[(rr++) & 63u] = {pa, len, static_cast<uint8_t>(slot), static_cast<uint8_t>(dci)};
+}
 
-static void uncacheCommandTargets() {
+static void consumeEventRingDma() {
+    if (!gEventRingPa || !gEventRingBytes || !pmap_valid_address(gEventRingPa)) return;
+    cacheInvPa(gEventRingPa, gEventRingBytes);
+    const uint32_t total = gEventRingBytes / 16u;
+    if (!total) return;
+    const uint32_t *er = reinterpret_cast<const uint32_t *>(phystokv(gEventRingPa));
+    for (uint32_t step = 0; step < total; ++step) {
+        const uint32_t w3 = er[gErDeqIdx * 4u + 3u];
+        if ((w3 & 1u) != gErCycle) break;
+        const uint32_t evType = (w3 >> 10) & 0x3fu;
+        const uint32_t evSlot = w3 >> 24;
+        if (evType == 32u) {
+            // Transfer Event: invalidate and release completed inbound DMA buffers for (slot, dci)
+            const uint32_t evDci = (w3 >> 16) & 0x1fu;
+            for (uint32_t i = 0; i < 64u; ++i) {
+                if (gInBufs[i].len && gInBufs[i].slot == evSlot && gInBufs[i].dci == evDci) {
+                    cacheInvPa(gInBufs[i].pa, gInBufs[i].len);
+                    gInBufs[i].len = 0;
+                    gInBufs[i].pa = 0;
+                }
+            }
+            if (evSlot >= 1u && evSlot <= 64u && gSlotDevCtxPa[evSlot]) {
+                cacheInvPa(gSlotDevCtxPa[evSlot], 4096u);
+            }
+        } else if (evType == 33u) {
+            // Command Completion Event: invalidate Output Device Context written by hardware
+            if (evSlot >= 1u && evSlot <= 64u && gSlotDevCtxPa[evSlot]) {
+                cacheInvPa(gSlotDevCtxPa[evSlot], 4096u);
+            }
+        }
+        if (++gErDeqIdx >= total) {
+            gErDeqIdx = 0;
+            gErCycle ^= 1u;
+        }
+    }
+}
+
+// IMPORTANT: Never call pmap_set_cache_attributes(VM_WIMG_WCOMB) on AppleUSBXHCI pages!
+// AppleUSBXHCI accesses its IOBufferMemoryDescriptor rings via cached kernel_map PTEs, so marking
+// physmap WCOMB creates mismatched cache aliases where phystokv bypasses L1/L2 cache and misses CPU writes.
+// Instead keep physmap Write-Back Cached (coherent with CPU) and use explicit dc civac / dc ivac.
+
+static void flushCoreRings(bool initEventRing) {
+    if (gDcbaaPa && pmap_valid_address(gDcbaaPa)) {
+        if (initEventRing) {
+            const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
+            const uint64_t scratchArr = dcbaa[0] & ~63ull;
+            if (scratchArr && pmap_valid_address(scratchArr)) {
+                const uint64_t *sp = reinterpret_cast<const uint64_t *>(phystokv(scratchArr));
+                for (uint32_t s = 0; s < 32u; ++s) {
+                    const uint64_t spPa = sp[s] & ~4095ull;
+                    if (!spPa || !pmap_valid_address(spPa)) break;
+                    cacheCleanInvPa(spPa, 16384u);
+                }
+                cacheCleanInvPa(scratchArr, 4096u);
+            }
+        }
+        cacheCleanInvPa(gDcbaaPa, 2048u);
+    }
+    if (gCrcrPa && pmap_valid_address(gCrcrPa)) {
+        cacheCleanInvPa(gCrcrPa, 16384u);
+    }
+    if (gErstbaPa && pmap_valid_address(gErstbaPa)) {
+        const uint32_t *erst = reinterpret_cast<const uint32_t *>(phystokv(gErstbaPa));
+        const uint64_t erBase = (static_cast<uint64_t>(erst[0]) | (static_cast<uint64_t>(erst[1]) << 32)) & ~63ull;
+        const uint32_t erLen  = (erst[2] & 0xffffu) * 16u;
+        cacheCleanInvPa(gErstbaPa, 4096u);
+        if (erBase && erLen && erLen <= 65536u && pmap_valid_address(erBase)) {
+            gEventRingPa = erBase;
+            gEventRingBytes = erLen;
+            if (initEventRing) {
+                gErDeqIdx = 0;
+                gErCycle  = 1;
+                cacheCleanInvPa(erBase, erLen);
+            }
+        }
+    }
+}
+
+static void syncCommandDoorbell() {
     if (!gCrcrPa || !pmap_valid_address(gCrcrPa)) return;
-    const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
     const uint64_t *dcbaa = (gDcbaaPa && pmap_valid_address(gDcbaaPa))
         ? reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa)) : nullptr;
+    if (dcbaa) {
+        cacheCleanInvPa(gDcbaaPa, 2048u);
+    }
+    const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
     const uint32_t ctxStride = gCtx64 ? 64u : 32u;
     for (uint32_t i = 0; i < 256u; ++i) {
+        const uint32_t w0 = ring[i * 4u + 0u];
+        const uint32_t w1 = ring[i * 4u + 1u];
         const uint32_t w3 = ring[i * 4u + 3u];
         const uint32_t trbType = (w3 >> 10) & 0x3fu;
-        if (trbType == 0u) continue;
-        const uint64_t ptr = static_cast<uint64_t>(ring[i * 4u + 0u]) |
-                             (static_cast<uint64_t>(ring[i * 4u + 1u]) << 32);
+        if (trbType == 0u || trbType == 6u) continue;
+        const uint32_t sig = (w3 ^ (w0 * 33u) ^ (w1 * 17u)) | 1u;
+        if (gSeenCmdSig[i] == sig) continue;
+        gSeenCmdSig[i] = sig;
+
+        const uint64_t ptr = static_cast<uint64_t>(w0) | (static_cast<uint64_t>(w1) << 32);
+        const uint32_t slot = w3 >> 24;
+
         if (trbType == 11u || trbType == 12u || trbType == 13u) {
-            // Address Device / Configure Endpoint / Evaluate Context -> Input Context + Device Context + Transfer Rings
+            // Address Device (11) / Configure Endpoint (12) / Evaluate Context (13)
             const uint64_t inCtxPa = ptr & ~15ull;
             if (inCtxPa && pmap_valid_address(inCtxPa)) {
-                makePageUncached(inCtxPa, 4096u);
                 uint8_t *inCtx = reinterpret_cast<uint8_t *>(phystokv(inCtxPa));
-                // Index 1 = Slot Context; DWORD 2 bits [31:22] = Interrupter Target.
-                // Kirin 9000C DWC3 hardware has MaxIntrs=1, so Interrupter Target >= 1 causes cc=17 (Parameter Error).
+                const uint32_t *inCtrl = reinterpret_cast<const uint32_t *>(inCtx);
                 uint32_t *slotCtx = reinterpret_cast<uint32_t *>(inCtx + ctxStride);
                 const uint32_t origSlot2 = slotCtx[2];
+                // Kirin 9000C DWC3 hardware has MaxIntrs=1: Interrupter Target >= 1 causes cc=17!
                 if ((origSlot2 & (0x3ffu << 22)) != 0u) {
                     slotCtx[2] = origSlot2 & ~(0x3ffu << 22);
                 }
-                static volatile uint32_t addrLogCount = 0;
-                if (trbType == 11u && __atomic_fetch_add(&addrLogCount, 1u, __ATOMIC_RELAXED) < 2u) {
-                    const uint32_t *inCtrl = reinterpret_cast<const uint32_t *>(inCtx);
+                static volatile uint32_t cmdLogCount = 0;
+                if (__atomic_fetch_add(&cmdLogCount, 1u, __ATOMIC_RELAXED) < 4u) {
                     const uint32_t *ep0 = reinterpret_cast<const uint32_t *>(inCtx + 2u * ctxStride);
-                    IOLog("l420x-usb: ADDR s=%u w3=%08x ic=%08x/%08x sc=%08x/%08x/%08x->%08x ep0=%08x/%08x/%08x/%08x\n",
-                          w3 >> 24, w3, inCtrl[0], inCtrl[1],
+                    IOLog("l420x-usb: CMD%u s=%u ic=%08x/%08x sc=%08x/%08x/%08x->%08x ep0=%08x/%08x/%08x/%08x\n",
+                          trbType, slot, inCtrl[0], inCtrl[1],
                           slotCtx[0], slotCtx[1], origSlot2, slotCtx[2],
                           ep0[0], ep0[1], ep0[2], ep0[3]);
                 }
-                // Endpoint contexts start at index 2 (0=InputCtrl, 1=Slot, 2..32=EP0..EP30)
                 for (uint32_t ep = 0; ep < 31u; ++ep) {
+                    const uint32_t dci = ep + 1u;
                     const uint32_t off = (2u + ep) * ctxStride;
                     if (off + 16u > 4096u) break;
                     const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(inCtx + off);
-                    const uint64_t trDeq = (static_cast<uint64_t>(epCtx[2]) |
-                                            (static_cast<uint64_t>(epCtx[3]) << 32)) & ~15ull;
+                    const uint64_t rawDeq = static_cast<uint64_t>(epCtx[2]) |
+                                            (static_cast<uint64_t>(epCtx[3]) << 32);
+                    const uint64_t trDeq = rawDeq & ~15ull;
                     if (trDeq && pmap_valid_address(trDeq)) {
-                        makePageUncached(trDeq, 16384u);
+                        const uint64_t trPage = trDeq & ~16383ull;
+                        if (slot >= 1u && slot <= 64u) {
+                            gEpRingPa[slot][dci] = trPage;
+                            if (inCtrl[1] & (1u << dci)) {
+                                gEpInitDeq[slot][dci] = rawDeq;
+                            }
+                        }
+                        cacheCleanInvPa(trPage, 16384u);
                     }
                 }
                 cacheCleanInvPa(inCtxPa, 4096u);
             }
-            const uint32_t slot = w3 >> 24;
             if (dcbaa && slot >= 1u && slot <= 64u) {
                 const uint64_t devCtxPa = dcbaa[slot] & ~63ull;
                 if (devCtxPa && pmap_valid_address(devCtxPa)) {
-                    makePageUncached(devCtxPa, 4096u);
+                    gSlotDevCtxPa[slot] = devCtxPa;
+                    if (trbType == 11u) {
+                        // Freshly zeroed Output Device Context: clean+invalidate once before hardware writes it
+                        cacheCleanInvPa(devCtxPa, 4096u);
+                    } else {
+                        cacheInvPa(devCtxPa, 4096u);
+                    }
                 }
+            }
+        } else if (trbType == 10u) {
+            // Disable Slot
+            if (slot >= 1u && slot <= 64u) {
+                clearInboundBufsForEp(slot, 0u);
+                gSlotDevCtxPa[slot] = 0;
             }
         } else if (trbType == 16u) {
             // Set TR Dequeue Pointer
-            const uint64_t trPa = ptr & ~15ull;
-            if (trPa && pmap_valid_address(trPa)) {
-                makePageUncached(trPa, 16384u);
+            const uint32_t dci = (w3 >> 16) & 0x1fu;
+            const uint64_t trDeq = ptr & ~15ull;
+            if (trDeq && pmap_valid_address(trDeq)) {
+                const uint64_t trPage = trDeq & ~16383ull;
+                if (slot >= 1u && slot <= 64u && dci >= 1u && dci < 32u) {
+                    gEpRingPa[slot][dci] = trPage;
+                    gEpInitDeq[slot][dci] = ptr & ~14ull;
+                }
+                cacheCleanInvPa(trPage, 16384u);
             }
         }
     }
+    cacheCleanInvPa(gCrcrPa, 16384u);
 }
 
-static void syncEndpointTransferBuffers(uint32_t slot, uint32_t target) {
+static void syncEndpointDoorbell(uint32_t slot, uint32_t target) {
     const uint32_t dci = target & 0x1fu;
-    if (!slot || slot > 64u || !dci || !gDcbaaPa || !pmap_valid_address(gDcbaaPa)) return;
-    const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
-    const uint64_t devCtxPa = dcbaa[slot] & ~63ull;
-    if (!devCtxPa || !pmap_valid_address(devCtxPa)) return;
-    makePageUncached(devCtxPa, 4096u);
-    const uint32_t ctxStride = gCtx64 ? 64u : 32u;
-    const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(
-        reinterpret_cast<const uint8_t *>(phystokv(devCtxPa)) + dci * ctxStride);
-    const uint64_t trDeq = (static_cast<uint64_t>(epCtx[2]) |
-                            (static_cast<uint64_t>(epCtx[3]) << 32)) & ~15ull;
-    if (!trDeq || !pmap_valid_address(trDeq)) return;
-    const uint64_t trPage = trDeq & ~16383ull;
-    makePageUncached(trPage, 16384u);
-    uint32_t *ring = reinterpret_cast<uint32_t *>(phystokv(trPage));
-    const uint32_t maxTrbs = 16384u / 16u;
-    for (uint32_t i = 0; i < maxTrbs; ++i) {
-        const uint32_t w2 = ring[i * 4u + 2u];
-        const uint32_t w3 = ring[i * 4u + 3u];
-        const uint32_t trbType = (w3 >> 10) & 0x3fu;
-        // Force Interrupter Target (bits 31:22 of w2) to 0 for Kirin 9000C DWC3 (MaxIntrs=1)
-        // so all Transfer Events route cleanly to ir0 (AppleUSBXHCI::primaryInterrupt handles them).
-        if (trbType != 0u && trbType != 6u && (w2 & (0x3ffu << 22)) != 0u) {
-            ring[i * 4u + 2u] = w2 & ~(0x3ffu << 22);
-        }
-        // Type 1 = Normal, Type 3 = Data Stage (skip Immediate Data IDT bit 6)
-        if ((trbType == 1u || trbType == 3u) && !(w3 & (1u << 6))) {
-            const uint32_t len = w2 & 0x1ffffu;
-            const uint64_t bufPa = static_cast<uint64_t>(ring[i * 4u + 0u]) |
-                                   (static_cast<uint64_t>(ring[i * 4u + 1u]) << 32);
-            if (bufPa && len && pmap_valid_address(bufPa)) {
-                cacheCleanInvPa(bufPa, len);
-                const bool isIn = (trbType == 3u) ? ((w3 & (1u << 16)) != 0u) : ((dci & 1u) != 0u);
-                if (isIn) trackInboundBuf(bufPa, len);
-            }
-        }
+    if (!slot || slot > 64u || !dci || dci >= 32u) return;
+    uint64_t devCtxPa = gSlotDevCtxPa[slot];
+    if (!devCtxPa && gDcbaaPa && pmap_valid_address(gDcbaaPa)) {
+        const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
+        devCtxPa = dcbaa[slot] & ~63ull;
+        gSlotDevCtxPa[slot] = devCtxPa;
     }
-}
+    uint64_t rawDeq = 0;
+    if (devCtxPa && pmap_valid_address(devCtxPa)) {
+        cacheInvPa(devCtxPa, 4096u);
+        const uint32_t ctxStride = gCtx64 ? 64u : 32u;
+        const uint32_t *epCtx = reinterpret_cast<const uint32_t *>(
+            reinterpret_cast<const uint8_t *>(phystokv(devCtxPa)) + dci * ctxStride);
+        rawDeq = static_cast<uint64_t>(epCtx[2]) | (static_cast<uint64_t>(epCtx[3]) << 32);
+    }
+    if (!(rawDeq & ~15ull)) {
+        rawDeq = gEpInitDeq[slot][dci];
+    }
+    uint64_t curPa = rawDeq & ~15ull;
+    uint32_t cycle = static_cast<uint32_t>(rawDeq & 1ull);
 
-static void makePageUncached(uint64_t pa, size_t len) {
-    if (!pa || !len || !pmap_valid_address(pa)) return;
-    const uint64_t pageSize = 16384ull;
-    const uint64_t first = pa & ~(pageSize - 1ull);
-    const uint64_t last  = (pa + len + pageSize - 1ull) & ~(pageSize - 1ull);
-    for (uint64_t p = first; p < last; p += pageSize) {
-        if (!pmap_valid_address(p)) continue;
-        const ppnum_t pn = static_cast<ppnum_t>(p >> 14);
-        if ((pmap_cache_attributes(pn) & VM_WIMG_MASK) != VM_WIMG_WCOMB) {
-            cacheCleanInvPa(p, pageSize);
-            pmap_set_cache_attributes(pn, VM_WIMG_WCOMB);
-        }
-    }
-}
+    clearInboundBufsForEp(slot, dci);
 
-static void flushCoreRings(bool includeEventRing) {
-    if (gDcbaaPa) {
-        makePageUncached(gDcbaaPa, 4096u);
-        if (pmap_valid_address(gDcbaaPa)) {
-            const uint64_t *dcbaa = reinterpret_cast<const uint64_t *>(phystokv(gDcbaaPa));
-            const uint64_t scratchArr = dcbaa[0];
-            if (scratchArr && pmap_valid_address(scratchArr)) {
-                makePageUncached(scratchArr, 4096u);
-            }
+    uint64_t dirtyPages[4] = {};
+    uint32_t dirtyPageCount = 0;
+    auto markRingPage = [&](uint64_t p) {
+        if (!p || !pmap_valid_address(p)) return;
+        const uint64_t pg = p & ~16383ull;
+        for (uint32_t k = 0; k < dirtyPageCount; ++k) {
+            if (dirtyPages[k] == pg) return;
         }
-    }
-    if (gCrcrPa) makePageUncached(gCrcrPa, 16384u);
-    if (gErstbaPa) {
-        makePageUncached(gErstbaPa, 4096u);
-        if (pmap_valid_address(gErstbaPa)) {
-            const uint32_t *erst = reinterpret_cast<const uint32_t *>(phystokv(gErstbaPa));
-            const uint64_t erBase = static_cast<uint64_t>(erst[0]) | (static_cast<uint64_t>(erst[1]) << 32);
-            const uint32_t erLen  = (erst[2] & 0xffffu) * 16u;
-            if (erBase && erLen && erLen <= 65536u) {
-                gEventRingPa = erBase;
-                gEventRingBytes = erLen;
-                if (includeEventRing) {
-                    makePageUncached(erBase, erLen);
+        if (dirtyPageCount < 4u) dirtyPages[dirtyPageCount++] = pg;
+    };
+
+    if (curPa && pmap_valid_address(curPa)) {
+        for (uint32_t step = 0; step < 256u; ++step) {
+            if (!curPa || !pmap_valid_address(curPa)) break;
+            markRingPage(curPa);
+            uint32_t *trb = reinterpret_cast<uint32_t *>(phystokv(curPa));
+            const uint32_t w3 = trb[3];
+            if ((w3 & 1u) != cycle) break; // Reached Enqueue Pointer!
+            const uint32_t trbType = (w3 >> 10) & 0x3fu;
+            if (trbType == 6u) {
+                // Link TRB
+                if (w3 & 2u) cycle ^= 1u;
+                curPa = (static_cast<uint64_t>(trb[0]) | (static_cast<uint64_t>(trb[1]) << 32)) & ~15ull;
+                continue;
+            }
+            const uint32_t w2 = trb[2];
+            // Clamp Interrupter Target [31:22] to 0 for Kirin 9000C DWC3 (MaxIntrs=1)
+            if ((w2 & (0x3ffu << 22)) != 0u) {
+                trb[2] = w2 & ~(0x3ffu << 22);
+            }
+            // Normal (1), Data Stage (3), Isoch (5) without Immediate Data (IDT bit 6)
+            if ((trbType == 1u || trbType == 3u || trbType == 5u) && !(w3 & (1u << 6))) {
+                const uint32_t len = w2 & 0x1ffffu;
+                const uint64_t bufPa = static_cast<uint64_t>(trb[0]) | (static_cast<uint64_t>(trb[1]) << 32);
+                if (bufPa && len && len <= 1048576u && pmap_valid_address(bufPa)) {
+                    cacheCleanInvPa(bufPa, len);
+                    const bool isIn = (trbType == 3u) ? ((w3 & (1u << 16)) != 0u) : ((dci & 1u) != 0u);
+                    if (isIn) {
+                        trackInboundBuf(slot, dci, bufPa, len);
+                    }
                 }
             }
+            curPa += 16ull;
         }
+    } else if (gEpRingPa[slot][dci]) {
+        markRingPage(gEpRingPa[slot][dci]);
+    }
+
+    for (uint32_t k = 0; k < dirtyPageCount; ++k) {
+        cacheCleanInvPa(dirtyPages[k], 16384u);
     }
 }
 
@@ -297,10 +403,7 @@ class KirinXhciNub : public IOService {
     static void primaryIrq(void *) {
         KirinXhciNub *self = gActiveNub;
         __atomic_fetch_add(&gIrqCount, 1u, __ATOMIC_RELAXED);
-        if (gEventRingPa && gEventRingBytes) {
-            cacheInvPa(gEventRingPa, gEventRingBytes);
-        }
-        invalidateInboundBufs();
+        consumeEventRingDma();
         if (self && self->action) {
             self->action(self->target, self->refcon, self, 0);
         }
@@ -508,29 +611,9 @@ public:
     }
 
     IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
-        // Ensure all DMA control/ring structures and transfer buffers are coherent before ringing doorbell.
-        flushCoreRings(false);
-        if (slot == 0u) {
-            uncacheCommandTargets();
-        } else {
-            syncEndpointTransferBuffers(slot, target);
-        }
-        __asm__ volatile("dmb oshst" ::: "memory");
         const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
         if (result == kIOReturnSuccess) {
             __atomic_store_n(&lastDbAbs, mach_absolute_time(), __ATOMIC_RELEASE);
-        }
-        static volatile uint32_t dbLogCount = 0;
-        if (slot == 0u && __atomic_fetch_add(&dbLogCount, 1u, __ATOMIC_RELAXED) < 3u && gCrcrPa && pmap_valid_address(gCrcrPa)) {
-            const uint32_t *trb = reinterpret_cast<const uint32_t *>(phystokv(gCrcrPa));
-            const volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
-            uint32_t e0 = 0, e1 = 0, e2 = 0, e3 = 0;
-            if (gEventRingPa && pmap_valid_address(gEventRingPa)) {
-                const uint32_t *ev = reinterpret_cast<const uint32_t *>(phystokv(gEventRingPa));
-                e0 = ev[0]; e1 = ev[1]; e2 = ev[2]; e3 = ev[3];
-            }
-            IOLog("l420x-usb: DB0 rc=0x%x cmd0=%08x/%08x ev0=%08x/%08x/%08x/%08x sts=0x%08x irqs=%u\n",
-                  (unsigned)result, trb[2], trb[3], e0, e1, e2, e3, op[1], gIrqCount);
         }
         return result;
     }
@@ -585,6 +668,13 @@ public:
         }
         // Redirect virtual Doorbell writes (0x1000..0x13FF) to real hardware DBOFF (0x480)!
         if (rel >= kVirtDbOff && rel < kVirtDbOff + 0x400u && gXhciRegs.va) {
+            const uint32_t slot = (rel - kVirtDbOff) / 4u;
+            if (slot == 0u) {
+                syncCommandDoorbell();
+            } else {
+                syncEndpointDoorbell(slot, value);
+            }
+            __asm__ volatile("dsb sy" ::: "memory");
             gXhciRegs.va[(gDbOff + (rel - kVirtDbOff)) / 4u] = value;
             mmioBarrier();
             return;
@@ -614,6 +704,7 @@ public:
             flushCoreRings(false);
         } else if (rel == gCapLen + 0x18u) {
             gCrcrPa = value & ~63ull;
+            for (uint32_t i = 0; i < 256u; ++i) gSeenCmdSig[i] = 0;
             flushCoreRings(false);
         } else if (rel == gRtsOff + 0x30u) {
             gErstbaPa = value & ~63ull;
