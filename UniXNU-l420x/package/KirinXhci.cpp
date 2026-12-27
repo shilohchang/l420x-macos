@@ -130,7 +130,7 @@ static void uncacheCommandTargets() {
     for (uint32_t i = 0; i < 256u; ++i) {
         const uint32_t w3 = ring[i * 4u + 3u];
         const uint32_t trbType = (w3 >> 10) & 0x3fu;
-        if (trbType == 0u) break;
+        if (trbType == 0u) continue;
         const uint64_t ptr = static_cast<uint64_t>(ring[i * 4u + 0u]) |
                              (static_cast<uint64_t>(ring[i * 4u + 1u]) << 32);
         if (trbType == 11u || trbType == 12u || trbType == 13u) {
@@ -183,12 +183,17 @@ static void syncEndpointTransferBuffers(uint32_t slot, uint32_t target) {
     if (!trDeq || !pmap_valid_address(trDeq)) return;
     const uint64_t trPage = trDeq & ~16383ull;
     makePageUncached(trPage, 16384u);
-    const uint32_t *ring = reinterpret_cast<const uint32_t *>(phystokv(trPage));
+    uint32_t *ring = reinterpret_cast<uint32_t *>(phystokv(trPage));
     const uint32_t maxTrbs = 16384u / 16u;
     for (uint32_t i = 0; i < maxTrbs; ++i) {
         const uint32_t w2 = ring[i * 4u + 2u];
         const uint32_t w3 = ring[i * 4u + 3u];
         const uint32_t trbType = (w3 >> 10) & 0x3fu;
+        // Force Interrupter Target (bits 31:22 of w2) to 0 for Kirin 9000C DWC3 (MaxIntrs=1)
+        // so all Transfer Events route cleanly to ir0 (AppleUSBXHCI::primaryInterrupt handles them).
+        if (trbType != 0u && trbType != 6u && (w2 & (0x3ffu << 22)) != 0u) {
+            ring[i * 4u + 2u] = w2 & ~(0x3ffu << 22);
+        }
         // Type 1 = Normal, Type 3 = Data Stage (skip Immediate Data IDT bit 6)
         if ((trbType == 1u || trbType == 3u) && !(w3 & (1u << 6))) {
             const uint32_t len = w2 & 0x1ffffu;
@@ -639,6 +644,22 @@ static void usbEnumMonitor(void *, wait_result_t) {
             }
         }
         IOLog("l420x-usb: monitor round=%u devices=%u irqs=%u\n", round, count, gIrqCount);
+        if (round == 0u && gXhciRegs.va) {
+            const volatile uint32_t *op = gXhciRegs.va + gCapLen / 4u;
+            IOLog("l420x-usb: portsc1=0x%08x portsc2=0x%08x sts=0x%08x\n",
+                  op[0x400 / 4u], op[0x410 / 4u], op[1]);
+            if (gEventRingPa && pmap_valid_address(gEventRingPa)) {
+                const uint32_t *ev = reinterpret_cast<const uint32_t *>(phystokv(gEventRingPa));
+                for (unsigned k = 0; k < 6u; ++k) {
+                    const uint32_t w2 = ev[k * 4u + 2u], w3 = ev[k * 4u + 3u];
+                    if (w2 || w3) {
+                        IOLog("l420x-usb: er[%u] t=%u cc=%u s=%u w=%08x/%08x/%08x/%08x\n",
+                              k, (w3 >> 10) & 0x3fu, w2 >> 24, w3 >> 24,
+                              ev[k * 4u + 0u], ev[k * 4u + 1u], w2, w3);
+                    }
+                }
+            }
+        }
         OSSafeReleaseNULL(it);
         OSSafeReleaseNULL(match);
     }
