@@ -31,9 +31,9 @@ from unixnu.ipsw import Ipsw  # noqa: E402
 
 APPLE_APFS_GUID_LE = bytes.fromhex("ef57347c0000aa11aa1100306543ecac")
 COMPONENTS = [
-    ("OS", "OS", "os_image_sha256", "os_volume_uuid"),
-    ("SystemOS", "Cryptex1,SystemOS", "systemos_image_sha256", "systemos_volume_uuid"),
     ("App", "Cryptex1,AppOS", "app_image_sha256", "app_volume_uuid"),
+    ("SystemOS", "Cryptex1,SystemOS", "systemos_image_sha256", "systemos_volume_uuid"),
+    ("OS", "OS", "os_image_sha256", "os_volume_uuid"),
 ]
 
 
@@ -68,7 +68,7 @@ def ensure_linux_ipsw_tool() -> str:
     asset_url = None
     for asset in rel.get("assets", []):
         name = asset.get("name", "")
-        if f"linux_{arch}.tar.gz" in name and "extras" not in name:
+        if name.startswith("ipsw_") and f"linux_{arch}.tar.gz" in name and "extras" not in name:
             asset_url = asset["browser_download_url"]
             break
     if not asset_url:

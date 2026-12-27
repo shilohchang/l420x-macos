@@ -89,6 +89,16 @@ jobs:
               print("Removed XNU_SHENG_PMGR hunk from zzz-boot-progress.patch.")
           else:
               raise SystemExit("Failed to find XNU_SHENG_PMGR hunk in zzz-boot-progress.patch")
+
+          # 3. Allow 3 GiB packed Data seed (make-macos-data-seed.py minimum --gib 3) to run in
+          #    volatile RamSparseDisk mode (up to 4 GiB) on L420x without requiring persistent UFS.
+          rb = Path("UniXNU/drivers/RamBlock/NativeRamBlock.cpp")
+          rbtxt = rb.read_text()
+          if "if(logical>0x80000000ULL){" in rbtxt:
+              rb.write_text(rbtxt.replace("if(logical>0x80000000ULL){", "if(logical>0x100000000ULL){", 1))
+              print("Raised NativeRamBlock volatile RamSparseDisk limit from 2 GiB to 4 GiB.")
+          else:
+              raise SystemExit("Failed to find logical>0x80000000ULL in NativeRamBlock.cpp")
           PY
 
       - name: Setup Python 3.13
@@ -123,12 +133,12 @@ jobs:
       - name: Build macOS 27.3 (arm64e) XNU kernel and desktop runtime
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          UNIXNU_DATA_GIB: "2"
+          UNIXNU_DATA_GIB: "3"
           UNIXNU_LAB_USER: "icy"
           UNIXNU_LAB_PASSWORD: "1"
         run: |
           cd UniXNU
-          ./unixnu build kernel --os macos-27 --init-data
+          ./unixnu build runtime kernel --os macos-27 --init-data
 
       - name: Package L420x macOS 27.3 USB kernel & runtime bundle
         run: |
