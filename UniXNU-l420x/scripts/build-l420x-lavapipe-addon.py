@@ -30,7 +30,7 @@ MESA_UPSTREAM = 'https://gitlab.freedesktop.org/mesa/mesa.git'
 LLVM_MODULES = (
     'bitwriter', 'engine', 'mcdisassembler', 'mcjit', 'core',
     'executionengine', 'scalaropts', 'transformutils', 'instcombine',
-    'coroutines', 'orcjit', 'jitlink', 'native',
+    'coroutines', 'orcjit', 'jitlink', 'aarch64',
 )
 
 
@@ -85,7 +85,7 @@ if args == ['--system-libs'] or args == ['--link-static', '--system-libs']:
     print('-lm -lpthread')
     sys.exit(0)
 
-forward = [a for a in args if a != '--link-shared']
+forward = ['aarch64' if a in ('native', 'nativecodegen') else a for a in args if a != '--link-shared']
 if '--libs' in forward or '--libfiles' in forward or '--libnames' in forward:
     if '--link-static' not in forward:
         forward = ['--link-static'] + forward
@@ -180,6 +180,8 @@ def ensure_arm64e_llvm(cache_dir: Path, sdk: str) -> Path:
             'cmake', '-G', 'Ninja', '-S', src / 'llvm', '-B', bdir,
             '-DCMAKE_BUILD_TYPE=Release',
             '-DCMAKE_SYSTEM_NAME=Darwin',
+            '-DCMAKE_SYSTEM_PROCESSOR=arm64',
+            '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY',
             f'-DCMAKE_OSX_SYSROOT={sdk}',
             f'-DCMAKE_C_COMPILER={clang}',
             f'-DCMAKE_CXX_COMPILER={clangxx}',

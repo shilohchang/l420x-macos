@@ -3,8 +3,12 @@ name: Build macOS 27.3 Kernel for L420x
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "GitHub Actions macOS runner (macos-26-intel avoids arm64 queue)"
+        required: true
+        default: "macos-26-intel"
       xcode:
-        description: "Xcode version on macos-26 runner"
+        description: "Xcode version on macOS 26 runner"
         required: true
         default: "26.6"
       panic_screen:
@@ -23,7 +27,7 @@ env:
 
 jobs:
   build-macos27:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
@@ -113,6 +117,9 @@ jobs:
       - name: Install host build tools & Rust 1.98.0 (arm64e build-std)
         run: |
           brew install llvm@21 llvm lld dtc cmake ninja pkgconf bison zstd glslang blacktop/tap/ipsw
+          echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
