@@ -775,6 +775,10 @@ void native_legacy_display_late_probe(void) {
     native_soft_gpu_probe();
     // 6. Native HID digitizer/pointer + NT36536 SPI touchscreen (offline-hid-input=1, touch=<1..4>, touch-hid=1).
     // 7. Native SM8850P DWC3 USB-C device/host controller (usb=<1..3>).
+    extern void l420x_ramdisk_probe(void);
+    extern void l420x_ethernet_probe(void);
+    l420x_ramdisk_probe();
+    l420x_ethernet_probe();
     l420x_usb_probe();
     // 8. Native SM8850P ADSP/AudioReach + TFA98xx speaker amps (audio=<1..7>).
     // 9. Native SM8850P PCIe0 Peach/WCN786x Wi-Fi & Bluetooth (wifi=<1..5>, bluetooth=<1..2>).

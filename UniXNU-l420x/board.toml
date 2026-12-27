@@ -33,7 +33,6 @@ archives = [
   "build-libpthread-kernel.py",
   "component:ArmDTPlatform",
   "component:ArmCpu",
-  "component:RamBlock",
   "build-l420x-drivers.py",
 ]
 
@@ -41,6 +40,7 @@ archives = [
 GopFramebuffer = "build-l420x-drivers.py"
 SoftwareAES = "build-l420x-drivers.py"
 AppleKeyStoreState = "build-l420x-drivers.py"
+RamBlock = "build-l420x-drivers.py"
 
 [device_tree]
 source = "device:dts/l420x.dts"
@@ -48,18 +48,25 @@ include_dirs = ["soc:dts"]
 
 [payload]
 volume = "L420X"
-size_mib = 200
+size_mib = 256
 loader = "EFI\\UniXNU\\Drivers\\DarwinBoot.efi"
 title = "macOS 27.3 on L420x (Kirin 9000C)"
 kernel_args = [
   "-v",
-  "vc-text=1",
   "serial=3",
   "timebase-hz=24000000",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
   "acm_fastsim=1",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
+  "aks-keybag=1",
+  "no-lc=1",
+  "apfs-boot-shim=1",
+  "gpu-addon=1",
+  "ethernet=1",
   "offline-key-events=1",
   "offline-mobile-graphics-load=1",
   "offline-legacy-phase=4",
@@ -68,9 +75,18 @@ kernel_args = [
   "offline-legacy-unit-scale=2",
   "offline-legacy-pm=1",
   "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "fb-bgra=1",
+  "ca-triple-buffer=1",
   "usb=1",
   "debug=0x14e",
   "keepsyms=1",
+]
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+  "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
 ]
 
 [payload.runtime]
@@ -78,7 +94,7 @@ tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
 data_seed_tool = "scripts/make-macos-data-seed.py"
-data_gib = 64
+data_gib = 2
 skip_setup = true
 boot_shims = true
 gpu_addon = false
@@ -88,6 +104,13 @@ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,A
 chip_id = "6050"
 unique_chip_id = "required"
 owned_memory_size = "0x100000000"
+packed_data_ramdisk = true
+loader_inputs = true
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 32768
 
 [adt.chosen.u32]
 # Non-Apple Silicon has no hardware CTRR; tell ml_unsafe_kernel_text_init() CTRR is disabled.

@@ -252,6 +252,7 @@ def main():
         renames.append(f'#define {base} {name}\n')
 
     leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
+    protection_define = '#define NATIVE_LEGACY_PROTECTION_BITS 1\n' if 'protectionBits' in abi['methods'] else ''
     macos_constants = (
         '#define NATIVE_LEGACY_MACOS 1\n'
         f"static constexpr unsigned kLegacyCurrentSwap={D['current']};\n"
@@ -272,7 +273,7 @@ static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
-{macos_constants}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
+{protection_define}{macos_constants}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
  unsigned char originalPrivate[{abi['instance_size']}-sizeof(IOService)];
@@ -637,7 +638,123 @@ public:
     xhci_late = usb_out / 'KirinXhci.late.o'
     make_late(objcopy, xhci_o, xhci_late, 'KirinXhci.cpp')
 
-    # 7. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
+    # 7. Compile Source IOBlockStorageDevice + NativeRamBlock + KirinUsbRootAuth (macOS 27.3 TARGET_OS_OSX=1)
+    stg_out = out / 'kirin-storage'
+    stg_out.mkdir(parents=True, exist_ok=True)
+    storage_ref = tree / 'refer/IOStorageFamily'
+    require(storage_ref.is_dir(), f'refer/IOStorageFamily missing at {storage_ref}')
+    run(['python3', str(tree / 'scripts/prepare-storage-headers.py'),
+         '--source', str(storage_ref),
+         '--revision', '7edb88fbae296fb7c8ce2f64e115e116e566d51c',
+         '--output', str(stg_out / 'headers')])
+    osx_hdr = stg_out / 'macos-target.h'
+    osx_hdr.write_text(
+        '/* Force macOS IOStorageFamily ABI on iOS-triple kernel build */\n'
+        '#include <TargetConditionals.h>\n'
+        '#undef TARGET_OS_OSX\n'
+        '#define TARGET_OS_OSX 1\n'
+    )
+    ioblk_src = stg_out / 'IOBlockStorageDevice.cpp'
+    orig_ioblk = (storage_ref / 'IOBlockStorageDevice.cpp').read_text()
+    ioblk_macro = 'OSDefineMetaClassAndAbstractStructors(IOBlockStorageDevice,IOService)'
+    require(orig_ioblk.count(ioblk_macro) == 1, 'Pinned IOBlockStorageDevice macro changed')
+    ioblk_src.write_text(orig_ioblk.replace(ioblk_macro, '''
+extern "C" const OSMetaClass *native_source_storage_parent(void);
+OSDefineMetaClassWithInit(IOBlockStorageDevice, IOService, )
+IOBlockStorageDevice::MetaClass::MetaClass()
+    : OSMetaClass("UniXNUBlockStorageDevice", native_source_storage_parent(), sizeof(IOBlockStorageDevice)) {}
+OSDefineAbstractStructors(IOBlockStorageDevice, IOService)
+OSDefineOperatorMethods(IOBlockStorageDevice)
+'''))
+    ram_dir = tree / 'drivers/RamBlock'
+    ram_src = ram_dir / 'NativeRamBlock.cpp'
+    require(ram_src.is_file(), f'NativeRamBlock.cpp missing at {ram_src}')
+    stg_flags = ('-I', str(stg_out / 'headers/include'), '-I', str(ram_dir), '-include', str(osx_hdr))
+    ioblk_o = stg_out / 'IOBlockStorageDevice.o'
+    ram_o = stg_out / 'NativeRamBlock.o'
+    auth_o = stg_out / 'KirinUsbRootAuth.o'
+    compile_cpp(ioblk_src, ioblk_o, (*stg_flags, '-Wno-error'))
+    compile_cpp(ram_src, ram_o, stg_flags)
+    compile_cpp(pkg / 'KirinUsbRootAuth.cpp', auth_o, stg_flags)
+    ioblk_late = stg_out / 'IOBlockStorageDevice.late.o'
+    ram_late = stg_out / 'NativeRamBlock.late.o'
+    make_late(objcopy, ioblk_o, ioblk_late, 'IOBlockStorageDevice.cpp')
+    make_late(objcopy, ram_o, ram_late, 'NativeRamBlock.cpp')
+
+    # 8. Compile KirinEthernet virtual en0 (clocksyncd / IOTimeSyncFamily clock for WindowServer)
+    eth_out = out / 'kirin-ethernet'
+    eth_out.mkdir(parents=True, exist_ok=True)
+    eth_abi = json.loads((pkg / 'net-ether-26C5035r.json').read_text())
+    require(eth_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'net-ether-26C5035r.json kernelcache mismatch')
+    macsdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip()
+    ionet = tree / '.cache/IONetworkingFamily-188'
+    if not (ionet / 'IONetworkController.h').is_file():
+        run(['git', 'clone', '-q', '--depth', '1', '--branch', 'IONetworkingFamily-188',
+             'https://github.com/apple-oss-distributions/IONetworkingFamily.git', str(ionet)])
+    ionet_inc = eth_out / 'include/IOKit'
+    ionet_inc.mkdir(parents=True, exist_ok=True)
+    if not (ionet_inc / 'network').exists():
+        (ionet_inc / 'network').symlink_to(ionet)
+    eth_o = eth_out / 'KirinEthernet.o'
+    compile_cpp(pkg / 'KirinEthernet.cpp', eth_o, (
+        '-I', str(eth_out / 'include'),
+        '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+        f'-DKIRIN_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
+        f'-DKIRIN_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}',
+    ))
+    eth_raw = eth_o.read_bytes()
+    eth_found = object_symbols(eth_raw)
+    eth_pure = int(eth_abi['pure_target'], 16)
+    eth_bindings = {n: int(v, 16) + slide for n, v in eth_abi['bindings'].items()}
+    eth_family = tuple(f'{len(c)}{c}' for c in (
+        'IONetworkController', 'IOEthernetController', 'IONetworkMedium',
+        'IONetworkInterface', 'IOEthernetInterface', 'IOOutputQueue',
+    ))
+    eth_used = {n for n, _, k in eth_found if k == 1 and any(c in n for c in eth_family)}
+
+    def check_net_vtable(cls: str, base_cls: str, vslots):
+        vt = f'__ZTV{len(cls)}{cls}'
+        own = (f'__ZN{len(cls)}{cls}', f'__ZNK{len(cls)}{cls}')
+        entries = object_vtable(eth_raw, eth_found, vt, len(vslots) + 1)
+        require(all(entries[:len(vslots)]) and not entries[len(vslots)], f'{vt}: expected {len(vslots)} {base_cls} slots')
+        override_slot = {}
+        for idx, (sname, word) in enumerate(entries[:len(vslots)]):
+            require((word >> 63) and ((word >> 48) & 1) and ((word >> 49) & 3) == 0 and ((word >> 32) & 0xffff) == vslots[idx][1],
+                    f'{vt} slot {idx} ({sname}) diversity mismatch')
+            if sname.startswith(own):
+                override_slot[sname[len(own[0]) if sname.startswith(own[0]) else len(own[1]):]] = idx
+            elif any(c in sname for c in eth_family):
+                require(vslots[idx][0] != eth_pure, f'{vt} slot {idx} pure')
+                require(eth_bindings.setdefault(sname, vslots[idx][0] + slide) == vslots[idx][0] + slide, f'{vt} slot {idx} conflict')
+            else:
+                require(idx < BASE, f'{vt} slot {idx} ({sname}) unexpected')
+        for sname in sorted(eth_used - set(eth_bindings)):
+            tail = next((sname[len(q):] for q in (f'__ZN{len(base_cls)}{base_cls}', f'__ZNK{len(base_cls)}{base_cls}') if sname.startswith(q)), None)
+            if tail in override_slot:
+                eth_bindings[sname] = vslots[override_slot[tail]][0] + slide
+        eth_used.update(e[0] for e in entries[:len(vslots)] if not e[0].startswith(own) and any(c in e[0] for c in eth_family))
+
+    eth_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi['slots']]
+    iface_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi['interface_slots']]
+    check_net_vtable('KirinEthernet', 'IOEthernetController', eth_slots)
+    check_net_vtable('KirinWifiInterface', 'IOEthernetInterface', iface_slots)
+    require(not (eth_used - set(eth_bindings)), f'Unbound Ethernet imports: {sorted(eth_used - set(eth_bindings))}')
+    eth_text, eth_addrs = '.text\n.p2align 2\n', ''
+    for name in sorted(eth_used):
+        va = eth_bindings[name]
+        if name.endswith('10gMetaClassE') or name.startswith('__ZTV'):
+            eth_addrs += f'.globl {name}\n.set {name}, {va:#x}\n'
+        else:
+            eth_addrs += f'.globl {name}.original\n.set {name}.original, {va:#x}\n'
+            eth_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+    (eth_out / 'eth-bindings.S').write_text(eth_text)
+    (eth_out / 'eth-addresses.S').write_text(eth_addrs)
+    assemble(eth_out / 'eth-bindings.S', eth_out / 'eth-bindings.o')
+    assemble(eth_out / 'eth-addresses.S', eth_out / 'eth-addresses.o')
+    eth_late = eth_out / 'KirinEthernet.late.o'
+    make_late(objcopy, eth_o, eth_late, 'KirinEthernet.cpp')
+
+    # 9. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
     archive = out / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
     archive_objs = [
@@ -646,6 +763,8 @@ public:
         out / 'KeyStoreProbe.o', aks_late,
         aes_late, out / 'aes-bindings.o', out / 'aes-addresses.o', out / 'SoftwareAesProbe.o',
         xhci_late, usb_out / 'xhci-bindings.o', usb_out / 'xhci-addresses.o', usb_probe_o,
+        ioblk_late, ram_late, auth_o,
+        eth_late, eth_out / 'eth-bindings.o', eth_out / 'eth-addresses.o',
     ]
     ar_cmd = ['xcrun', 'ar', 'rcs', str(archive), *map(str, archive_objs)] if shutil.which('xcrun') else ['ar', 'rcs', str(archive), *map(str, archive_objs)]
     run(ar_cmd)

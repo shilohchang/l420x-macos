@@ -40,6 +40,7 @@ jobs:
             drivers/ArmCpu \
             drivers/ArmDTPlatform \
             drivers/DarwinBoot \
+            drivers/RamBlock \
             kits/XnuPrelink
 
       - name: Add L420x board symbol stubs & remove sheng-only PMGR hunk
@@ -61,9 +62,6 @@ jobs:
           volatile uint32_t sheng_system_sleeping = 0;
           bool sheng_sched_has_active_gpu_render(void) { return false; }
           void native_exit_trace(int, const char *, int) {}
-          volatile int native_gpu_addon_stage = 0;
-          volatile int native_owner_root_accepted = 0;
-          volatile int native_owner_root_mount_device = -1;
           __attribute__((used)) const uint32_t unixnu_kernel_stack_shift = 15;
           __attribute__((used, section("__DATA_CONST,__fips_hmacs"))) static const uint8_t l420x_fips_hmac_slot[32] = {0};
           }
@@ -122,14 +120,17 @@ jobs:
           ./unixnu fetch --os macos-27
           ./unixnu ipsw fetch --os macos-27
 
-      - name: Build macOS 27.3 (arm64e) XNU kernel
+      - name: Build macOS 27.3 (arm64e) XNU kernel and desktop runtime
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_DATA_GIB: "2"
+          UNIXNU_LAB_USER: "icy"
+          UNIXNU_LAB_PASSWORD: "1"
         run: |
           cd UniXNU
-          ./unixnu build kernel --os macos-27
+          ./unixnu build kernel --os macos-27 --init-data
 
-      - name: Package L420x macOS 27.3 USB kernel bundle
+      - name: Package L420x macOS 27.3 USB kernel & runtime bundle
         run: |
           set -euo pipefail
           cd UniXNU
@@ -138,6 +139,18 @@ jobs:
           mkdir -p "$BUNDLE/Payloads"
 
           cp "$OUT_DIR/kernel/kernel.macho" "$BUNDLE/Payloads/kernel.macho"
+
+          python3 - "$OUT_DIR/runtime/generated.json" "$BUNDLE/Payloads" <<'PY'
+          import json, shutil, sys
+          from pathlib import Path
+          gen = json.loads(Path(sys.argv[1]).read_text())
+          dst = Path(sys.argv[2])
+          shutil.copyfile(gen["data_ramdisk"], dst / "scratch-data.img")
+          shutil.copyfile(gen["trust_cache"], dst / "kernel.macho.trustcache")
+          if gen.get("gpu_addon"):
+              shutil.copyfile(gen["gpu_addon"], dst / "kernel.macho.gpuaddon")
+          print("Packaged runtime payloads:", [p.name for p in sorted(dst.iterdir())])
+          PY
 
           if [ "${{ inputs.panic_screen }}" = "true" ]; then
             mkdir -p /tmp/fake-uefi/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib
@@ -150,11 +163,16 @@ jobs:
           dtc -I dts -O dtb -i ../repo/UniXNU-l420x/soc/kirin9000c/dts \
             -o /tmp/l420x-macos27.dtb ../repo/UniXNU-l420x/dts/l420x.dts
 
+          ADT_FLAGS="--data-ramdisk --trust-cache"
+          if [ -f "$BUNDLE/Payloads/kernel.macho.gpuaddon" ]; then
+            ADT_FLAGS="$ADT_FLAGS --gpu-addon"
+          fi
           python3 scripts/make-adt.py \
             --dtb /tmp/l420x-macos27.dtb \
             --os-profile profiles/os/macos-27.3-26C5035r/profile.toml \
             --board ../repo/UniXNU-l420x/board.toml \
             --unique-chip-id 00000001 \
+            $ADT_FLAGS \
             --output "$BUNDLE/Payloads/kernel.macho.adt"
 
           cat > "$BUNDLE/unixnu.toml" <<'TOML'
@@ -190,10 +208,11 @@ jobs:
 
           [[entry]]
           id = "macos"
-          title = "Boot macOS 27.3 Kernel (arm64e, L420x)"
+          title = "Boot macOS 27.3 Desktop (arm64e, L420x)"
           type = "xnu"
           path = "Payloads/kernel.macho"
-          args = "-v vc-text=1 serial=3 timebase-hz=24000000 acm_fastsim=1 debug=0x14e keepsyms=1"
+          initrd = "Payloads/scratch-data.img"
+          args = "-v serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 fb-bgra=1 ca-triple-buffer=1 usb=1 debug=0x14e keepsyms=1"
           enabled = true
 
           [[entry]]
