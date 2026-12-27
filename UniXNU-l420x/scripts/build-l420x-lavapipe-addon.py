@@ -148,29 +148,22 @@ def ensure_arm64e_llvm(cache_dir: Path, sdk: str) -> Path:
              '--branch', tag, 'https://github.com/llvm/llvm-project.git', src])
         run(['git', '-C', src, 'sparse-checkout', 'set', 'llvm', 'cmake', 'third-party', 'libc'])
 
-        # Patch DynamicLibrary::DLSym on arm64e so external host symbols (sinf/cosf/memcpy/...)
-        # resolved by ORC JIT / MCJIT have upper PAC signature bits stripped via xpaci before
-        # arm64 JIT code branches through Mach-O GOT/PLT stubs.
+        # Patch DynamicLibrary::HandleSet::DLSym on arm64e so external host symbols
+        # (sinf/cosf/memcpy/...) resolved by ORC JIT / MCJIT have upper PAC signature bits
+        # stripped via xpaci before arm64 JIT code branches through Mach-O GOT/PLT stubs.
         dyn_inc = src / 'llvm/lib/Support/Unix/DynamicLibrary.inc'
         dyn_txt = dyn_inc.read_text()
-        helper = (
-            '#if defined(__APPLE__) && defined(__aarch64__)\n'
-            'static inline void *l420x_dlsym_unauth(void *h, const char *s) {\n'
-            '  void *p = ::dlsym(h, s);\n'
-            '#if __has_feature(ptrauth_calls)\n'
+        old_dlsym = '  return ::dlsym(Handle, Symbol);'
+        new_dlsym = (
+            '  void *p = ::dlsym(Handle, Symbol);\n'
+            '#if defined(__APPLE__) && __has_feature(ptrauth_calls)\n'
             '  if (p) __asm__("xpaci %0" : "+r"(p));\n'
             '#endif\n'
-            '  return p;\n'
-            '}\n'
-            '#define L420X_DLSYM(h, s) l420x_dlsym_unauth((h), (s))\n'
-            '#else\n'
-            '#define L420X_DLSYM(h, s) ::dlsym((h), (s))\n'
-            '#endif\n'
+            '  return p;'
         )
-        if '::dlsym(' not in dyn_txt and 'dlsym(' not in dyn_txt:
-            raise SystemExit('FATAL: expected dlsym call in llvm/lib/Support/Unix/DynamicLibrary.inc')
-        dyn_txt = helper + dyn_txt.replace('::dlsym(', 'L420X_DLSYM(').replace(' dlsym(', ' L420X_DLSYM(')
-        dyn_inc.write_text(dyn_txt)
+        if old_dlsym not in dyn_txt:
+            raise SystemExit('FATAL: expected return ::dlsym(Handle, Symbol); in llvm/lib/Support/Unix/DynamicLibrary.inc')
+        dyn_inc.write_text(dyn_txt.replace(old_dlsym, new_dlsym, 1))
 
         clang = capture(['xcrun', '--sdk', 'macosx', '--find', 'clang'])
         clangxx = capture(['xcrun', '--sdk', 'macosx', '--find', 'clang++'])
