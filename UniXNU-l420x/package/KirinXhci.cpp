@@ -138,7 +138,23 @@ static void uncacheCommandTargets() {
             const uint64_t inCtxPa = ptr & ~15ull;
             if (inCtxPa && pmap_valid_address(inCtxPa)) {
                 makePageUncached(inCtxPa, 4096u);
-                const uint8_t *inCtx = reinterpret_cast<const uint8_t *>(phystokv(inCtxPa));
+                uint8_t *inCtx = reinterpret_cast<uint8_t *>(phystokv(inCtxPa));
+                // Index 1 = Slot Context; DWORD 2 bits [31:22] = Interrupter Target.
+                // Kirin 9000C DWC3 hardware has MaxIntrs=1, so Interrupter Target >= 1 causes cc=17 (Parameter Error).
+                uint32_t *slotCtx = reinterpret_cast<uint32_t *>(inCtx + ctxStride);
+                const uint32_t origSlot2 = slotCtx[2];
+                if ((origSlot2 & (0x3ffu << 22)) != 0u) {
+                    slotCtx[2] = origSlot2 & ~(0x3ffu << 22);
+                }
+                static volatile uint32_t addrLogCount = 0;
+                if (trbType == 11u && __atomic_fetch_add(&addrLogCount, 1u, __ATOMIC_RELAXED) < 2u) {
+                    const uint32_t *inCtrl = reinterpret_cast<const uint32_t *>(inCtx);
+                    const uint32_t *ep0 = reinterpret_cast<const uint32_t *>(inCtx + 2u * ctxStride);
+                    IOLog("l420x-usb: ADDR s=%u w3=%08x ic=%08x/%08x sc=%08x/%08x/%08x->%08x ep0=%08x/%08x/%08x/%08x\n",
+                          w3 >> 24, w3, inCtrl[0], inCtrl[1],
+                          slotCtx[0], slotCtx[1], origSlot2, slotCtx[2],
+                          ep0[0], ep0[1], ep0[2], ep0[3]);
+                }
                 // Endpoint contexts start at index 2 (0=InputCtrl, 1=Slot, 2..32=EP0..EP30)
                 for (uint32_t ep = 0; ep < 31u; ++ep) {
                     const uint32_t off = (2u + ep) * ctxStride;
@@ -150,6 +166,7 @@ static void uncacheCommandTargets() {
                         makePageUncached(trDeq, 16384u);
                     }
                 }
+                cacheCleanInvPa(inCtxPa, 4096u);
             }
             const uint32_t slot = w3 >> 24;
             if (dcbaa && slot >= 1u && slot <= 64u) {
