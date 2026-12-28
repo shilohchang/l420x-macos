@@ -342,8 +342,16 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     #    - Export standalone loader entrypoint vkGetInstanceProcAddr (metal2vulkan dlopens ICD directly)
     #    - Initialize total_size fallback in lvp_GetPhysicalDeviceMemoryProperties for strict sandboxes
     #    - Advertise VK_EXT_image_drm_format_modifier (DRM_FORMAT_MOD_LINEAR = 0) on Darwin for IOSurface rowPitch
+    #    - Advertise VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_EXT in lvp_time_domains (metal2vulkan's macOS HOST_DOMAIN)
     p = mesa_dir / 'src/gallium/frontends/lavapipe/lvp_device.c'
-    s = p.read_text()
+    s = (
+        '#ifdef __APPLE__\n'
+        '#include <time.h>\n'
+        '#ifndef CLOCK_MONOTONIC_RAW\n'
+        '#define CLOCK_MONOTONIC_RAW 4\n'
+        '#endif\n'
+        '#endif\n'
+    ) + p.read_text()
     old_mem = '   VkDeviceSize low_size = 3ULL*1024*1024*1024;\n   VkDeviceSize total_size;\n   os_get_total_physical_memory(&total_size);'
     new_mem = (
         '   VkDeviceSize low_size = 4ULL*1024*1024*1024;\n'
@@ -353,6 +361,71 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     )
     assert old_mem in s, 'lvp_device.c total_size anchor missing'
     s = s.replace(old_mem, new_mem, 1)
+
+    old_td = (
+        'static const VkTimeDomainEXT lvp_time_domains[] = {\n'
+        '        VK_TIME_DOMAIN_DEVICE_EXT,\n'
+        '        VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT,\n'
+        '};'
+    )
+    new_td = (
+        'static const VkTimeDomainEXT lvp_time_domains[] = {\n'
+        '        VK_TIME_DOMAIN_DEVICE_EXT,\n'
+        '        VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT,\n'
+        '#ifdef CLOCK_MONOTONIC_RAW\n'
+        '        VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_EXT,\n'
+        '#endif\n'
+        '};'
+    )
+    assert old_td in s, 'lvp_device.c lvp_time_domains anchor missing'
+    s = s.replace(old_td, new_td, 1)
+
+    old_cal = (
+        'VKAPI_ATTR VkResult VKAPI_CALL lvp_GetCalibratedTimestampsEXT(\n'
+        '   VkDevice device,\n'
+        '   uint32_t timestampCount,\n'
+        '   const VkCalibratedTimestampInfoEXT *pTimestampInfos,\n'
+        '   uint64_t *pTimestamps,\n'
+        '   uint64_t *pMaxDeviation)\n'
+        '{\n'
+        '   *pMaxDeviation = 1;\n\n'
+        '   uint64_t now = os_time_get_nano();\n'
+        '   for (unsigned i = 0; i < timestampCount; i++) {\n'
+        '      pTimestamps[i] = now;\n'
+        '   }\n'
+        '   return VK_SUCCESS;\n'
+        '}'
+    )
+    new_cal = (
+        'VKAPI_ATTR VkResult VKAPI_CALL lvp_GetCalibratedTimestampsEXT(\n'
+        '   VkDevice device,\n'
+        '   uint32_t timestampCount,\n'
+        '   const VkCalibratedTimestampInfoEXT *pTimestampInfos,\n'
+        '   uint64_t *pTimestamps,\n'
+        '   uint64_t *pMaxDeviation)\n'
+        '{\n'
+        '   *pMaxDeviation = 1;\n\n'
+        '   uint64_t now = os_time_get_nano();\n'
+        '   uint64_t raw_now = now;\n'
+        '#ifdef CLOCK_MONOTONIC_RAW\n'
+        '   struct timespec raw_ts;\n'
+        '   if (clock_gettime(CLOCK_MONOTONIC_RAW, &raw_ts) == 0)\n'
+        '      raw_now = (uint64_t)raw_ts.tv_sec * 1000000000ULL + (uint64_t)raw_ts.tv_nsec;\n'
+        '#endif\n'
+        '   for (unsigned i = 0; i < timestampCount; i++) {\n'
+        '#ifdef CLOCK_MONOTONIC_RAW\n'
+        '      if (pTimestampInfos && pTimestampInfos[i].timeDomain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_EXT) {\n'
+        '         pTimestamps[i] = raw_now;\n'
+        '         continue;\n'
+        '      }\n'
+        '#endif\n'
+        '      pTimestamps[i] = now;\n'
+        '   }\n'
+        '   return VK_SUCCESS;\n'
+        '}'
+    )
+    assert old_cal in s, 'lvp_device.c lvp_GetCalibratedTimestampsEXT anchor missing'
+    s = s.replace(old_cal, new_cal, 1)
 
     old_ext = '   device->snorm_blend = debug_get_bool_option("LVP_SNORM_BLEND", false);'
     new_ext = (

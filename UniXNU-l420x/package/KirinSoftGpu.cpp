@@ -5,6 +5,7 @@
 // NativeAdrenoMetal.bundle (metal2vulkan + Mesa lavapipe CPU Vulkan 1.4 ICD) in WindowServer and apps,
 // while NativeLegacyDisplay scans out rendered BGRA IOSurfaces directly to L420x's 2880x1920 GOP framebuffer.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOKitKeys.h>
@@ -14,7 +15,9 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <sys/proc.h>
 #include <pexpert/pexpert.h>
 
@@ -105,11 +108,25 @@ KirinSoftAccelerator::getMetaClass() const
 
 OSDefineOperatorMethods(KirinSoftAccelerator)
 
+static IOLock *gTextLock;
+static thread_call_t gTextFlushCall;
+static char gTextProc[20];
+static char gTextLine[96];
+static unsigned gTextLen;
+static volatile SInt32 gLoggedTexts;
+static void soft_text_timer_cb(thread_call_param_t, thread_call_param_t);
+
 bool
 KirinSoftAccelerator::start(IOService *provider)
 {
 	if (!IOService::start(provider)) {
 		return false;
+	}
+	if (!gTextLock) {
+		gTextLock = IOLockAlloc();
+	}
+	if (!gTextFlushCall) {
+		gTextFlushCall = thread_call_allocate(soft_text_timer_cb, nullptr);
 	}
 	setName(kAccelClassName);
 	OSString *plugin = OSDynamicCast(OSString, getProperty("MetalPluginName"));
@@ -120,40 +137,66 @@ KirinSoftAccelerator::start(IOService *provider)
 }
 
 // Decodes NativeAdrenoMetalPlugin.mm progress & streamText diagnostic markers (type 0x4147xxxx).
-static char gTextLine[96];
-static unsigned gTextLen;
+// streamText / streamText7 in NativeAdrenoUserTest.h:
+//   mark(0x7fff) or mark(0x7ffe) -> start a new line
+//   mark(0x7000 | ch)            -> append 1 ASCII byte (no trailing end marker)
+
+static void
+soft_flush_text_locked(void)
+{
+	if (gTextLen > 0 && OSIncrementAtomic(&gLoggedTexts) < 64) {
+		IOLog("l420x-gpu: [%s] %s\n", gTextProc[0] ? gTextProc : "?", gTextLine);
+	}
+	gTextLen = 0;
+	gTextLine[0] = '\0';
+}
+
+static void
+soft_text_timer_cb(thread_call_param_t, thread_call_param_t)
+{
+	if (!gTextLock) {
+		return;
+	}
+	IOLockLock(gTextLock);
+	soft_flush_text_locked();
+	IOLockUnlock(gTextLock);
+}
 
 IOReturn
 KirinSoftAccelerator::newUserClient(task_t, void *, UInt32 type, OSDictionary *, IOUserClient **handler)
 {
 	static volatile SInt32 logged_opens;
 	static volatile SInt32 logged_marks;
-	static volatile SInt32 logged_texts;
 	if (handler) {
 		*handler = nullptr;
 	}
 	if ((type >> 16) == 0x4147u) {
 		const uint32_t val = type & 0xffffu;
-		// streamText in NativeAdrenoMetalPlugin.mm: 0x7000 resets text buffer, 0x8000 | (a<<7) | b appends 2 chars,
-		// 0x7fff flushes text line (e.g. "PUB no device: ..." or client failure reason).
-		if (val == 0x7000u) {
-			gTextLen = 0;
-			gTextLine[0] = '\0';
-		} else if ((val & 0xc000u) == 0x8000u) {
-			const char a = (char)((val >> 7) & 0x7fu);
-			const char b = (char)(val & 0x7fu);
-			if (a && gTextLen + 1 < sizeof(gTextLine)) gTextLine[gTextLen++] = a;
-			if (b && gTextLen + 1 < sizeof(gTextLine)) gTextLine[gTextLen++] = b;
-			gTextLine[gTextLen] = '\0';
-		} else if (val == 0x7fffu) {
-			if (gTextLen > 0 && OSIncrementAtomic(&logged_texts) < 48) {
-				char proc[20] = {};
-				proc_selfname(proc, sizeof(proc));
-				IOLog("l420x-gpu: [%s] %s\n", proc, gTextLine);
+		if (val == 0x7fffu || val == 0x7ffeu) {
+			if (gTextLock) {
+				IOLockLock(gTextLock);
+				soft_flush_text_locked();
+				proc_selfname(gTextProc, sizeof(gTextProc));
+				IOLockUnlock(gTextLock);
 			}
-			gTextLen = 0;
-			gTextLine[0] = '\0';
-		} else if ((val >= 0x6800u && val <= 0x68ffu) && OSIncrementAtomic(&logged_marks) < 48) {
+		} else if (val >= 0x7020u && val <= 0x707eu) {
+			if (gTextLock) {
+				IOLockLock(gTextLock);
+				if (!gTextProc[0]) {
+					proc_selfname(gTextProc, sizeof(gTextProc));
+				}
+				if (gTextLen + 1 < sizeof(gTextLine)) {
+					gTextLine[gTextLen++] = (char)(val & 0x7fu);
+					gTextLine[gTextLen] = '\0';
+				}
+				IOLockUnlock(gTextLock);
+				if (gTextFlushCall) {
+					uint64_t deadline = 0;
+					clock_interval_to_deadline(50, kMillisecondScale, &deadline);
+					thread_call_enter_delayed(gTextFlushCall, deadline);
+				}
+			}
+		} else if ((val >= 0x6700u && val <= 0x6effu) && OSIncrementAtomic(&logged_marks) < 64) {
 			char proc[20] = {};
 			proc_selfname(proc, sizeof(proc));
 			IOLog("l420x-gpu: [%s] mark 0x%04x\n", proc, val);
