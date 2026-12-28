@@ -65,6 +65,7 @@ def write_llvm_config_wrapper(wrapper_path: Path, host_llvm_config: Path, arm64e
     host_inc = capture([host_llvm_config, '--includedir'])
     host_lib = capture([host_llvm_config, '--libdir'])
     script = f"""#!/usr/bin/env python3
+from pathlib import Path
 import subprocess, sys
 HOST_CFG = {str(host_llvm_config)!r}
 HOST_PREFIX = {host_prefix!r}
@@ -73,6 +74,7 @@ HOST_LIB = {host_lib!r}
 PREFIX = {str(arm64e_prefix)!r}
 INC = {str(arm64e_prefix / 'include')!r}
 LIB = {str(arm64e_prefix / 'lib')!r}
+LIB_PATH = Path(LIB)
 
 args = sys.argv[1:]
 if args == ['--shared-mode'] or '--link-static' in args and '--shared-mode' in args:
@@ -91,10 +93,21 @@ if '--libs' in forward or '--libfiles' in forward or '--libnames' in forward:
         forward = ['--link-static'] + forward
 out = subprocess.check_output([HOST_CFG, *forward], text=True)
 out = out.replace(HOST_INC, INC).replace(HOST_LIB, LIB).replace(HOST_PREFIX, PREFIX)
-# Strip optional compression/terminfo flags disabled in minimal arm64e LLVM
+
+def keep_token(t: str) -> bool:
+    if t in ('-lz', '-lzstd', '-lcurses', '-lncurses', '-lxml2', '-ledit'):
+        return False
+    if t.startswith('-l') and (t[2:].startswith('LLVM') or t[2:].startswith('Polly')):
+        return (LIB_PATH / f'lib{{t[2:]}}.a').is_file()
+    if t.endswith('.a') and ('/libLLVM' in t or '/libPolly' in t):
+        return Path(t).is_file()
+    if t.endswith('.a') and (t.startswith('libLLVM') or t.startswith('libPolly')):
+        return (LIB_PATH / t).is_file()
+    return True
+
 tokens = []
 for line in out.splitlines():
-    kept = [t for t in line.split() if t not in ('-lz', '-lzstd', '-lcurses', '-lncurses', '-lxml2', '-ledit')]
+    kept = [t for t in line.split() if keep_token(t)]
     tokens.append(' '.join(kept))
 sys.stdout.write('\\n'.join(tokens) + ('\\n' if out.endswith('\\n') else ''))
 """
@@ -222,6 +235,24 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     marker = mesa_dir / '.l420x-lavapipe-patched'
     if marker.is_file():
         return
+
+    # 0. meson.build: link static LLVMOrcJIT + LLVMJITLink + LLVMPasses directly instead of LLVMLTO/Polly
+    p = mesa_dir / 'meson.build'
+    s = p.read_text()
+    old_llvm_mod = (
+        "if draw_with_llvm\n"
+        "  llvm_modules += 'native'\n"
+        "  # lto is needded with LLVM>=15, but we don't know what LLVM verrsion we are using yet\n"
+        "  llvm_optional_modules += ['lto']\n"
+        "endif"
+    )
+    new_llvm_mod = (
+        "if draw_with_llvm\n"
+        "  llvm_modules += ['native', 'orcjit', 'jitlink', 'passes']\n"
+        "endif"
+    )
+    assert old_llvm_mod in s, 'meson.build draw_with_llvm anchor missing'
+    p.write_text(s.replace(old_llvm_mod, new_llvm_mod, 1))
 
     # 1. src/util/os_misc.c: Darwin sysctl physical memory & page size with sandbox-safe fallbacks
     p = mesa_dir / 'src/util/os_misc.c'
@@ -602,7 +633,8 @@ def main():
     if sc_builder.is_file():
         sc_txt = sc_builder.read_text()
         if "'--pagesize', '4096'" in sc_txt:
-            sc_txt = "import os\n" + sc_txt.replace("'--pagesize', '4096'", "'--pagesize', os.environ.get('UNIXNU_PAGE_SIZE', '16384')")
+            sc_txt = sc_txt.replace("import argparse\n", "import argparse\nimport os\n", 1)
+            sc_txt = sc_txt.replace("'--pagesize', '4096'", "'--pagesize', os.environ.get('UNIXNU_PAGE_SIZE', '16384')")
             sc_builder.write_text(sc_txt)
 
     # 4. Build arm64e NativeAdrenoMetal.bundle (metal2vulkan Rust bridge + PAC rewrite + lavapipe dylib)
