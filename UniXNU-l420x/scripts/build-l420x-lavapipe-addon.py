@@ -504,8 +504,22 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     )
     p.write_text(s)
 
+    # 7. src/gallium/targets/lavapipe/meson.build:
+    #    CRITICAL on macOS: WindowServer already loads Apple's internal libLLVM.dylib in the dyld shared cache.
+    #    Without -exported_symbols_list, libvulkan_lvp.dylib exports ~28,700 weak_def llvm::* functions and 759
+    #    __ZTVN4llvm* vtables with BIND_SPECIAL_DYLIB_WEAK_LOOKUP (-3), causing dyld to coalesce our LLVM 21.1.8
+    #    PassManager/vtable symbols onto Apple's incompatible LLVM and fault with EXC_ARM_PAC_FAIL (blraa x8, x16)!
+    exports_file = mesa_dir / 'src/gallium/targets/lavapipe/darwin_lvp.exports'
+    exports_file.write_text('_vk_icdGetInstanceProcAddr\n_vkGetInstanceProcAddr\n')
+    p = mesa_dir / 'src/gallium/targets/lavapipe/meson.build'
+    s = p.read_text()
+    old_link_args = '  link_args : [ld_args_bsymbolic, ld_args_gc_sections],'
+    new_link_args = "  link_args : [ld_args_bsymbolic, ld_args_gc_sections, '-Wl,-exported_symbols_list,' + (meson.current_source_dir() / 'darwin_lvp.exports')],"
+    assert old_link_args in s, 'lavapipe target meson.build link_args anchor missing'
+    p.write_text(s.replace(old_link_args, new_link_args, 1))
+
     marker.write_text(STAMP_VERSION + '\n')
-    log('Patched Mesa lavapipe/llvmpipe for Darwin arm64e + Kirin 9000C + linear IOSurface stride.')
+    log('Patched Mesa lavapipe/llvmpipe for Darwin arm64e + Kirin 9000C + isolated LLVM symbols.')
 
 
 def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
@@ -545,7 +559,9 @@ def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
         raise SystemExit('FATAL: Bison >= 3.7 not found')
 
     find = lambda tool: capture(['xcrun', '--sdk', 'macosx', '--find', tool])
-    flags = ['-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-fstack-protector-strong']
+    base_flags = ['-target', 'arm64e-apple-macos27.0', '-isysroot', sdk, '-fstack-protector-strong']
+    c_flags = [*base_flags, '-fvisibility=hidden']
+    cpp_flags = [*base_flags, '-fvisibility=hidden', '-fvisibility-inlines-hidden']
     out_dir = uni_root / 'build/mesa-lvp-macos27'
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     cross = uni_root / 'build/mesa-lvp-macos27.cross'
@@ -560,8 +576,13 @@ def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
         "pkg-config = '/usr/bin/false'\n"
         "[host_machine]\nsystem = 'darwin'\ncpu_family = 'aarch64'\ncpu = 'arm64'\nendian = 'little'\n"
         "[properties]\nneeds_exe_wrapper = true\n"
-        "[built-in options]\n" +
-        ''.join(f'{k} = {flags!r}\n' for k in ('c_args', 'cpp_args', 'objc_args', 'c_link_args', 'cpp_link_args', 'objc_link_args'))
+        "[built-in options]\n"
+        f"c_args = {c_flags!r}\n"
+        f"cpp_args = {cpp_flags!r}\n"
+        f"objc_args = {c_flags!r}\n"
+        f"c_link_args = {base_flags!r}\n"
+        f"cpp_link_args = {base_flags!r}\n"
+        f"objc_link_args = {base_flags!r}\n"
     )
 
     env = dict(os.environ)
@@ -574,7 +595,7 @@ def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
         '-Dllvm=enabled',
         '-Dshared-llvm=disabled',
         '-Dllvm-orcjit=true',
-        '-Dplatforms=macos',
+        '-Dplatforms=',
         '-Dglx=disabled',
         '-Degl=disabled',
         '-Dgbm=disabled',
@@ -625,18 +646,71 @@ def build_lavapipe(uni_root: Path, llvm_dir: Path, sdk: str) -> Path:
 
 
 def audit_dylib_imports(dylib: Path):
-    """Ensure -Wl,-undefined,dynamic_lookup left ZERO unresolved non-weak flat-namespace symbols."""
-    nm_out = capture(['nm', '-u', '-m', dylib])
-    bad = []
-    for line in nm_out.splitlines():
-        text = line.strip()
-        if not text:
-            continue
-        if 'flat-namespace' in text and 'weak' not in text:
-            bad.append(text)
-    if bad:
-        raise SystemExit('FATAL: unresolved non-weak flat-namespace symbols in lavapipe dylib:\n' + '\n'.join(bad[:40]))
-    log(f'Import hygiene audit PASSED for {dylib.name} (0 unresolved non-weak flat imports).')
+    """Ensure lavapipe dylib exports ONLY Vulkan ICD entrypoints, has ZERO weak-coalesced llvm::* imports,
+    and has ZERO unresolved non-weak flat-namespace imports."""
+    exported = [line.split()[-1] for line in capture(['nm', '-gU', dylib]).splitlines() if line.strip()]
+    allowed_exports = {'_vk_icdGetInstanceProcAddr', '_vkGetInstanceProcAddr'}
+    leaked_exports = [s for s in exported if s not in allowed_exports]
+    if leaked_exports:
+        raise SystemExit(
+            f'FATAL: {dylib.name} leaked {len(leaked_exports)} global symbols (risk of dyld LLVM ODR collision):\n'
+            + '\n'.join(leaked_exports[:30])
+        )
+
+    data = dylib.read_bytes()
+    ncmds = struct.unpack_from('<I', data, 16)[0]
+    at, fix_off = 32, None
+    for _ in range(ncmds):
+        cmd, sz = struct.unpack_from('<II', data, at)
+        if cmd == 0x80000034:  # LC_DYLD_CHAINED_FIXUPS
+            fix_off = struct.unpack_from('<I', data, at + 8)[0]
+        at += sz
+    if fix_off is None:
+        raise SystemExit(f'FATAL: {dylib.name} has no LC_DYLD_CHAINED_FIXUPS')
+
+    _, _, imp_off, sym_off, imp_cnt, imp_fmt, _ = struct.unpack_from('<7I', data, fix_off)
+    ord_bits = {1: 8, 2: 8, 3: 16}[imp_fmt]
+    mask = (1 << ord_bits) - 1
+    weak_lookup_ord = mask - 2  # BIND_SPECIAL_DYLIB_WEAK_LOOKUP (-3)
+    flat_lookup_ord = mask - 1  # BIND_SPECIAL_DYLIB_FLAT_LOOKUP (-2)
+
+    bad_weak_coal = []
+    bad_flat = []
+    for i in range(imp_cnt):
+        if imp_fmt == 3:
+            w0, _ = struct.unpack_from('<QQ', data, fix_off + imp_off + i * 16)
+            lib_ord = w0 & mask
+            weak = (w0 >> 16) & 1
+            noff = (w0 >> 32) & 0xffffffff
+        elif imp_fmt == 2:
+            w0, _ = struct.unpack_from('<II', data, fix_off + imp_off + i * 8)
+            lib_ord = w0 & mask
+            weak = (w0 >> 8) & 1
+            noff = (w0 >> 9) & 0x7fffff
+        else:
+            w0 = struct.unpack_from('<I', data, fix_off + imp_off + i * 4)[0]
+            lib_ord = w0 & mask
+            weak = (w0 >> 8) & 1
+            noff = (w0 >> 9) & 0x7fffff
+        end = data.index(b'\0', fix_off + sym_off + noff)
+        sym = data[fix_off + sym_off + noff:end].decode(errors='replace')
+        if lib_ord == weak_lookup_ord and 'llvm' in sym:
+            bad_weak_coal.append(sym)
+        if lib_ord == flat_lookup_ord and not weak:
+            bad_flat.append(sym)
+
+    if bad_weak_coal:
+        raise SystemExit(
+            f'FATAL: {dylib.name} still has {len(bad_weak_coal)} BIND_SPECIAL_DYLIB_WEAK_LOOKUP llvm::* symbols:\n'
+            + '\n'.join(bad_weak_coal[:30])
+        )
+    if bad_flat:
+        raise SystemExit(
+            f'FATAL: {dylib.name} has {len(bad_flat)} non-weak BIND_SPECIAL_DYLIB_FLAT_LOOKUP symbols:\n'
+            + '\n'.join(bad_flat[:30])
+        )
+    log(f'Import/export hygiene audit PASSED for {dylib.name} '
+        f'(exports={sorted(exported)}, 0 llvm weak-coalesce imports, 0 non-weak flat imports).')
 
 
 def verified_cdhash(path: Path) -> str:

@@ -633,3 +633,29 @@ index 1ef8caa..36275ba 100644
  }
  
  #if defined(CONFIG_XNUPOST)
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index c61d7c2..29588d8 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2934,6 +2934,21 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
+ 	}
+ 
+ 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
++	{
++		static volatile int pac_user_logged = 0;
++		if (pac_user_logged < 24) {
++			pac_user_logged++;
++			proc_t p = current_proc();
++			printf("PAC_FAIL[%s:%d]: pc=0x%llx lr=0x%llx esr=0x%llx instr=0x%08x x8=0x%llx x16=0x%llx x17=0x%llx\n",
++			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
++			    (unsigned long long)get_saved_state_pc(state),
++			    (unsigned long long)get_saved_state_lr(state),
++			    (unsigned long long)esr, instr,
++			    (unsigned long long)get_saved_state_reg(state, 8),
++			    (unsigned long long)get_saved_state_reg(state, 16),
++			    (unsigned long long)get_saved_state_reg(state, 17));
++		}
++	}
+ 	codes[1] = instr;
+ 
+ 	exception_triage(exception, codes, numcodes);
