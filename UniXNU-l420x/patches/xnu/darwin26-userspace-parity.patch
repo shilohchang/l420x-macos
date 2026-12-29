@@ -106,6 +106,36 @@ index 91baa18..187f17a 100644
  #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
  	extern int sheng_boot_watchdog_policy(void *, uint64_t);
  	boot_progress_stage("temporary watchdog launch policy enter");
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 98380e1..a29d59d 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2065,6 +2065,25 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	boot_progress_exit(proc_getpid(p),p->p_name,rv,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
++	{
++		int exit_sig = WTERMSIG(rv);
++		bool core_or_cs = (exit_sig != 0 && hassigprop(exit_sig, SA_CORE)) ||
++		    ((proc_getcsflags(p) & CS_KILLED) != 0);
++		bool key_gui = (rv != 0) && (!strncmp(p->p_name, "WindowServer", 12) ||
++		    !strncmp(p->p_name, "loginwindow", 11) ||
++		    !strncmp(p->p_name, "SecurityAgent", 13));
++		static volatile int exit_diag_logged = 0;
++		if ((core_or_cs || key_gui) && exit_diag_logged < 64) {
++			exit_diag_logged++;
++			char *desc = p->p_exit_reason ? exit_reason_get_string_desc(p->p_exit_reason) : NULL;
++			printf("EXIT_DIAG[%s:%d]: rv=0x%x sig=%d cs_killed=%d ns=%u code=0x%llx desc=%s\n",
++			    p->p_name, proc_getpid(p), rv, exit_sig,
++			    (proc_getcsflags(p) & CS_KILLED) ? 1 : 0,
++			    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
++			    (unsigned long long)(p->p_exit_reason ? p->p_exit_reason->osr_code : 0),
++			    desc ? desc : "none");
++		}
++	}
+ 
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
 diff --git a/bsd/kern/kern_mman.c b/bsd/kern/kern_mman.c
 index 32d27c9..4f9ab13 100644
 --- a/bsd/kern/kern_mman.c
@@ -520,6 +550,74 @@ index 51fdc9d..b4aaee2 100644
  #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_WRITECOMB
  #else
  #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_POSTED_COMBINED_REORDERED
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index c61d7c2..5116d74 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1629,6 +1629,20 @@ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
+ 	}
+ 
+ 	codes[1] = get_saved_state_pc(state);
++	{
++		static volatile int brk_diag_logged = 0;
++		if (brk_diag_logged < 32) {
++			brk_diag_logged++;
++			proc_t p = current_proc();
++			printf("FAULT_DIAG[%s:%d]: brk exc=0x%x code=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx esr=0x%llx\n",
++			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
++			    exception, (unsigned long long)codes[0],
++			    (unsigned long long)get_saved_state_pc(state),
++			    (unsigned long long)get_saved_state_lr(state),
++			    (unsigned long long)get_saved_state_sp(state),
++			    (unsigned long long)esr);
++		}
++	}
+ 	exception_triage(exception, codes, numcodes);
+ 	__builtin_unreachable();
+ }
+@@ -2239,6 +2253,20 @@ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr
+ 	}
+ #endif /* HAS_MTE */
+ 
++	{
++		static volatile int abt_diag_logged = 0;
++		if (abt_diag_logged < 32) {
++			abt_diag_logged++;
++			proc_t p = current_proc();
++			printf("FAULT_DIAG[%s:%d]: abort exc=0x%x code=0x%llx far=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx esr=0x%llx\n",
++			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
++			    exc, (unsigned long long)codes[0], (unsigned long long)codes[1],
++			    (unsigned long long)get_saved_state_pc(state),
++			    (unsigned long long)get_saved_state_lr(state),
++			    (unsigned long long)get_saved_state_sp(state),
++			    (unsigned long long)esr);
++		}
++	}
+ 	exception_triage(exc, codes, numcodes);
+ 	__builtin_unreachable();
+ }
+@@ -2934,6 +2962,21 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
+ 	}
+ 
+ 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
++	{
++		static volatile int pac_user_logged = 0;
++		if (pac_user_logged < 24) {
++			pac_user_logged++;
++			proc_t p = current_proc();
++			printf("PAC_FAIL[%s:%d]: pc=0x%llx lr=0x%llx esr=0x%llx instr=0x%08x x8=0x%llx x16=0x%llx x17=0x%llx\n",
++			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
++			    (unsigned long long)get_saved_state_pc(state),
++			    (unsigned long long)get_saved_state_lr(state),
++			    (unsigned long long)esr, instr,
++			    (unsigned long long)get_saved_state_reg(state, 8),
++			    (unsigned long long)get_saved_state_reg(state, 16),
++			    (unsigned long long)get_saved_state_reg(state, 17));
++		}
++	}
+ 	codes[1] = instr;
+ 
+ 	exception_triage(exception, codes, numcodes);
 diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
 index 9d423cf..fe0f485 100644
 --- a/osfmk/kern/sched_clutch.c
@@ -633,29 +731,3 @@ index 1ef8caa..36275ba 100644
  }
  
  #if defined(CONFIG_XNUPOST)
-diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index c61d7c2..29588d8 100644
---- a/osfmk/arm64/sleh.c
-+++ b/osfmk/arm64/sleh.c
-@@ -2934,6 +2934,21 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
- 	}
- 
- 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-+	{
-+		static volatile int pac_user_logged = 0;
-+		if (pac_user_logged < 24) {
-+			pac_user_logged++;
-+			proc_t p = current_proc();
-+			printf("PAC_FAIL[%s:%d]: pc=0x%llx lr=0x%llx esr=0x%llx instr=0x%08x x8=0x%llx x16=0x%llx x17=0x%llx\n",
-+			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
-+			    (unsigned long long)get_saved_state_pc(state),
-+			    (unsigned long long)get_saved_state_lr(state),
-+			    (unsigned long long)esr, instr,
-+			    (unsigned long long)get_saved_state_reg(state, 8),
-+			    (unsigned long long)get_saved_state_reg(state, 16),
-+			    (unsigned long long)get_saved_state_reg(state, 17));
-+		}
-+	}
- 	codes[1] = instr;
- 
- 	exception_triage(exception, codes, numcodes);

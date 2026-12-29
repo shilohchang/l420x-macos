@@ -263,8 +263,40 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
                   '#if HAVE_SYSCONF && !DETECT_OS_APPLE\n   const long page_size = sysconf(_SC_PAGESIZE);')
     p.write_text(s)
 
+    # 1b. src/c11/impl/threads_posix.c: 8 MiB worker thread stack on Darwin (macOS pthreads default to 512 KiB,
+    #     which overflows inside LLVM PassBuilder / SelectionDAGISel / nir passes on vk_queue & llvmpipe threads)
+    p = mesa_dir / 'src/c11/impl/threads_posix.c'
+    s = p.read_text()
+    old_thrd = (
+        '    if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {\n'
+        '        free(pack);\n'
+        '        return thrd_error;\n'
+        '    }'
+    )
+    new_thrd = (
+        '#ifdef __APPLE__\n'
+        '    pthread_attr_t attr;\n'
+        '    pthread_attr_init(&attr);\n'
+        '    pthread_attr_setstacksize(&attr, 8u << 20);\n'
+        '    int create_rc = pthread_create(thr, &attr, impl_thrd_routine, pack);\n'
+        '    pthread_attr_destroy(&attr);\n'
+        '    if (create_rc != 0) {\n'
+        '#else\n'
+        '    if (pthread_create(thr, NULL, impl_thrd_routine, pack) != 0) {\n'
+        '#endif\n'
+        '        free(pack);\n'
+        '        return thrd_error;\n'
+        '    }'
+    )
+    assert old_thrd in s, 'threads_posix.c thrd_create anchor missing'
+    p.write_text(s.replace(old_thrd, new_thrd, 1))
+
     # 2. src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp:
-    #    - USE_JITLINK on Darwin AArch64 (Mach-O GOT/PLT islands across >128 MiB VA span)
+    #    - Let LLJITBuilderState auto-enable ObjectLinkingLayer (JITLink MachO_arm64) with CodeModel::Small + Reloc::PIC_
+    #    - setPlatformSetUp(setUpInactivePlatform): disables UnwindInfoRegistrationPlugin (missing ___jitlink$libunwind_dso_base
+    #      without MachOPlatform) and GenericLLVMIRPlatformSupport unsigned arm64 InitFn() calls
+    #    - setSupportConcurrentCompilation(false) + 16 MiB helper pthread when caller stack < 8 MiB (Darwin libdispatch 512 KiB)
+    #    - Route any llvm::Error to abort_with_reason(OS_REASON_DYLD, 0x4c56, msg, 0) for instant kernel console visibility
     #    - Explicit arm64-apple-darwin JIT triple + Kirin 9000C safe MCPU ("cortex-a78")
     #    - PAC xpaci strip on host->JIT mapped callbacks, ptrauth IA-0 sign on JIT->host function pointers
     p = mesa_dir / 'src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp'
@@ -272,15 +304,65 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     old_jitlink = '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
     new_jitlink = (
         '#if defined(__APPLE__) && defined(__aarch64__)\n'
-        '#ifndef USE_JITLINK\n'
-        '#define USE_JITLINK\n'
-        '#endif\n'
         '#include <ptrauth.h>\n'
+        '#include <pthread.h>\n'
+        '#include <stdint.h>\n'
+        'extern "C" void abort_with_reason(uint32_t reason_namespace, uint64_t reason_code,\n'
+        '                                  const char *reason_string, uint64_t reason_flags)\n'
+        '   __attribute__((weak_import));\n'
+        'static inline void lp_darwin_orc_abort(llvm::Error err, const char *where) {\n'
+        '   std::string msg = std::string("lavapipe-orc(") + (where ? where : "?") + "): " +\n'
+        '                     llvm::toString(std::move(err));\n'
+        '   fprintf(stderr, "%s\\n", msg.c_str());\n'
+        '   if (abort_with_reason)\n'
+        '      abort_with_reason(6u, 0x4c56ull, msg.c_str(), 0ull);\n'
+        '   abort();\n'
+        '}\n'
+        'template <typename T>\n'
+        'static inline T lp_darwin_unwrap_orc(llvm::Expected<T> &&val, const char *where) {\n'
+        '   if (!val)\n'
+        '      lp_darwin_orc_abort(val.takeError(), where);\n'
+        '   return std::move(*val);\n'
+        '}\n'
+        'static inline void lp_darwin_check_orc(llvm::Error err, const char *where) {\n'
+        '   if (err)\n'
+        '      lp_darwin_orc_abort(std::move(err), where);\n'
+        '}\n'
         '#endif\n'
         '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
     )
     assert old_jitlink in s, 'lp_bld_init_orc.cpp USE_JITLINK anchor missing'
     s = s.replace(old_jitlink, new_jitlink, 1)
+
+    old_create_jd = '      JITDylib& tmp = ExitOnErr(jit->lljit->createJITDylib(name));'
+    new_create_jd = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '      JITDylib& tmp = lp_darwin_unwrap_orc(jit->lljit->createJITDylib(name), "createJITDylib");\n'
+        '#else\n'
+        '      JITDylib& tmp = ExitOnErr(jit->lljit->createJITDylib(name));\n'
+        '#endif'
+    )
+    assert old_create_jd in s, 'lp_bld_init_orc.cpp create_jit_dylib anchor missing'
+    s = s.replace(old_create_jd, new_create_jd, 1)
+
+    old_add_ir = (
+        '      ExitOnErr(get_instance()->lljit->addIRModule(\n'
+        '         *::unwrap(jd), std::move(tsm)\n'
+        '      ));'
+    )
+    new_add_ir = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '      lp_darwin_check_orc(get_instance()->lljit->addIRModule(\n'
+        '         *::unwrap(jd), std::move(tsm)\n'
+        '      ), "addIRModule");\n'
+        '#else\n'
+        '      ExitOnErr(get_instance()->lljit->addIRModule(\n'
+        '         *::unwrap(jd), std::move(tsm)\n'
+        '      ));\n'
+        '#endif'
+    )
+    assert old_add_ir in s, 'lp_bld_init_orc.cpp add_ir_module_to_jd anchor missing'
+    s = s.replace(old_add_ir, new_add_ir, 1)
 
     old_map = '      map[name] = ExecutorSymbolDef(ExecutorAddr::fromPtr(addr), JITSymbolFlags::Exported);'
     new_map = (
@@ -291,6 +373,165 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     )
     assert old_map in s, 'lp_bld_init_orc.cpp add_mapping_to_jd anchor missing'
     s = s.replace(old_map, new_map, 1)
+
+    old_lookup = (
+        '   static void *lookup_in_jd(\n'
+        '         const char *func_name,\n'
+        '         LLVMOrcJITDylibRef jd,\n'
+        '         llvm::ObjectCache *objcache) {\n'
+        '      using llvm::orc::JITDylib;\n'
+        '      using llvm::JITEvaluatedSymbol;\n'
+        '      using llvm::orc::ExecutorAddr;\n'
+        '      JITDylib* JD = ::unwrap(jd);\n'
+        '      LPJit* jit = get_instance();\n'
+        '      auto &ircl = jit->lljit->getIRCompileLayer();\n'
+        '      auto &irc = ircl.getCompiler();\n'
+        '      auto &sc = dynamic_cast<llvm::orc::SimpleCompiler &>(irc);\n'
+        '      jit->lookup_mutex.lock();\n'
+        '      sc.setObjectCache(objcache);\n'
+        '      auto func = ExitOnErr(jit->lljit->lookup(*JD, func_name));\n'
+        '      jit->lookup_mutex.unlock();\n'
+        '#if LLVM_VERSION_MAJOR >= 15\n'
+        '      return func.toPtr<void *>();\n'
+        '#else\n'
+        '      return (void *)(func.getAddress());\n'
+        '#endif\n'
+        '   }'
+    )
+    new_lookup = (
+        '   static void *lookup_in_jd_impl(\n'
+        '         const char *func_name,\n'
+        '         LLVMOrcJITDylibRef jd,\n'
+        '         llvm::ObjectCache *objcache) {\n'
+        '      using llvm::orc::JITDylib;\n'
+        '      using llvm::orc::ExecutorAddr;\n'
+        '      JITDylib* JD = ::unwrap(jd);\n'
+        '      LPJit* jit = get_instance();\n'
+        '      auto &ircl = jit->lljit->getIRCompileLayer();\n'
+        '      auto &irc = ircl.getCompiler();\n'
+        '      auto &sc = static_cast<llvm::orc::SimpleCompiler &>(irc);\n'
+        '      jit->lookup_mutex.lock();\n'
+        '      sc.setObjectCache(objcache);\n'
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '      auto func = lp_darwin_unwrap_orc(jit->lljit->lookup(*JD, func_name), func_name);\n'
+        '#else\n'
+        '      auto func = ExitOnErr(jit->lljit->lookup(*JD, func_name));\n'
+        '#endif\n'
+        '      jit->lookup_mutex.unlock();\n'
+        '      return func.toPtr<void *>();\n'
+        '   }\n'
+        '\n'
+        '   static void *lookup_in_jd(\n'
+        '         const char *func_name,\n'
+        '         LLVMOrcJITDylibRef jd,\n'
+        '         llvm::ObjectCache *objcache) {\n'
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '      if (pthread_get_stacksize_np(pthread_self()) < (8u << 20)) {\n'
+        '         struct LookupCtx {\n'
+        '            const char *fn;\n'
+        '            LLVMOrcJITDylibRef jd;\n'
+        '            llvm::ObjectCache *oc;\n'
+        '            void *out;\n'
+        '         } ctx = { func_name, jd, objcache, nullptr };\n'
+        '         pthread_attr_t attr;\n'
+        '         pthread_attr_init(&attr);\n'
+        '         pthread_attr_setstacksize(&attr, 16u << 20);\n'
+        '         pthread_t worker;\n'
+        '         auto entry = +[](void *arg) -> void * {\n'
+        '            auto *c = static_cast<LookupCtx *>(arg);\n'
+        '            c->out = lookup_in_jd_impl(c->fn, c->jd, c->oc);\n'
+        '            return nullptr;\n'
+        '         };\n'
+        '         int rc = pthread_create(&worker, &attr, entry, &ctx);\n'
+        '         pthread_attr_destroy(&attr);\n'
+        '         if (rc == 0) {\n'
+        '            pthread_join(worker, nullptr);\n'
+        '            return ctx.out;\n'
+        '         }\n'
+        '      }\n'
+        '#endif\n'
+        '      return lookup_in_jd_impl(func_name, jd, objcache);\n'
+        '   }'
+    )
+    assert old_lookup in s, 'lp_bld_init_orc.cpp lookup_in_jd anchor missing'
+    s = s.replace(old_lookup, new_lookup, 1)
+
+    old_remove_jd = '      ExitOnErr(es.removeJITDylib(* ::unwrap(jd)));'
+    new_remove_jd = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '      lp_darwin_check_orc(es.removeJITDylib(* ::unwrap(jd)), "removeJITDylib");\n'
+        '#else\n'
+        '      ExitOnErr(es.removeJITDylib(* ::unwrap(jd)));\n'
+        '#endif'
+    )
+    assert old_remove_jd in s, 'lp_bld_init_orc.cpp remove_jd anchor missing'
+    s = s.replace(old_remove_jd, new_remove_jd, 1)
+
+    old_atexit = (
+        '   static void init_lpjit() {\n'
+        '      jit = new LPJit;\n'
+        '      std::atexit(lpjit_exit);\n'
+        '   }'
+    )
+    new_atexit = (
+        '   static void init_lpjit() {\n'
+        '      jit = new LPJit;\n'
+        '#ifndef __APPLE__\n'
+        '      std::atexit(lpjit_exit);\n'
+        '#endif\n'
+        '   }'
+    )
+    assert old_atexit in s, 'lp_bld_init_orc.cpp init_lpjit anchor missing'
+    s = s.replace(old_atexit, new_atexit, 1)
+
+    old_lljit_ctor = (
+        '   tm_unique = ExitOnErr(JTMB.createTargetMachine());\n'
+        '   tm = wrap(tm_unique.get());\n'
+        '\n'
+        '   /* Create an LLJIT instance with an ObjectLinkingLayer (JITLINK)\n'
+        '    * or RuntimeDyld as the base layer.\n'
+        '    * intel & perf listeners are not supported by ObjectLinkingLayer yet\n'
+        '    */\n'
+        '   lljit = ExitOnErr(\n'
+        '      LLJITBuilder()\n'
+        '         .setJITTargetMachineBuilder(std::move(JTMB))'
+    )
+    new_lljit_ctor = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '   tm_unique = lp_darwin_unwrap_orc(JTMB.createTargetMachine(), "createTargetMachine");\n'
+        '   tm = wrap(tm_unique.get());\n'
+        '   lljit = lp_darwin_unwrap_orc(\n'
+        '      LLJITBuilder()\n'
+        '         .setJITTargetMachineBuilder(std::move(JTMB))\n'
+        '         .setPlatformSetUp(llvm::orc::setUpInactivePlatform)\n'
+        '         .setSupportConcurrentCompilation(false)\n'
+        '         .create(),\n'
+        '      "LLJITBuilder::create");\n'
+        '   if (false)\n'
+        '#endif\n'
+        '   {\n'
+        '   tm_unique = ExitOnErr(JTMB.createTargetMachine());\n'
+        '   tm = wrap(tm_unique.get());\n'
+        '   lljit = ExitOnErr(\n'
+        '      LLJITBuilder()\n'
+        '         .setJITTargetMachineBuilder(std::move(JTMB))'
+    )
+    assert old_lljit_ctor in s, 'lp_bld_init_orc.cpp LLJITBuilder anchor missing'
+    s = s.replace(old_lljit_ctor, new_lljit_ctor, 1)
+
+    old_lljit_end = (
+        '         .create());\n'
+        '\n'
+        '   LLVMOrcIRTransformLayerRef TL = wrap(&lljit->getIRTransformLayer());'
+    )
+    new_lljit_end = (
+        '         .create());\n'
+        '   }\n'
+        '\n'
+        '   LLVMOrcIRTransformLayerRef TL = wrap(&lljit->getIRTransformLayer());'
+    )
+    assert old_lljit_end in s, 'lp_bld_init_orc.cpp LLJITBuilder.create() end anchor missing'
+    s = s.replace(old_lljit_end, new_lljit_end, 1)
 
     old_triple = '   JITTargetMachineBuilder JTMB((Triple(sys::getProcessTriple())));'
     new_triple = (
@@ -308,6 +549,8 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
         '#if defined(__APPLE__) && defined(__aarch64__)\n'
         '   /* Kirin 9000C (TaiShan V120 + Cortex-A510): full ARMv8.2/8.4 NEON+FP16+DotProd, no Apple AMX/SME/BF16 */\n'
         '   MCPU = "cortex-a78";\n'
+        '   JTMB.setCodeModel(CodeModel::Small);\n'
+        '   JTMB.setRelocationModel(Reloc::PIC_);\n'
         '#endif\n'
         '   JTMB.setCPU(MCPU);'
     )
