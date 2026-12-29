@@ -301,6 +301,20 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     #    - PAC xpaci strip on host->JIT mapped callbacks, ptrauth IA-0 sign on JIT->host function pointers
     p = mesa_dir / 'src/gallium/auxiliary/gallivm/lp_bld_init_orc.cpp'
     s = p.read_text()
+    old_umem = '/* conflict with ObjectLinkingLayer.h */\n#include "util/u_memory.h"'
+    new_umem = (
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '#include <llvm/IR/IRBuilder.h>\n'
+        '#include <llvm/IR/InlineAsm.h>\n'
+        '#include <llvm/IR/Instructions.h>\n'
+        '#include <llvm/IR/Module.h>\n'
+        '#endif\n'
+        '/* conflict with ObjectLinkingLayer.h */\n'
+        '#include "util/u_memory.h"'
+    )
+    assert old_umem in s, 'lp_bld_init_orc.cpp u_memory.h anchor missing'
+    s = s.replace(old_umem, new_umem, 1)
+
     old_jitlink = '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
     new_jitlink = (
         '#if defined(__APPLE__) && defined(__aarch64__)\n'
@@ -333,6 +347,35 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
         'static inline void lp_darwin_check_orc(llvm::Error err, const char *where) {\n'
         '   if (err)\n'
         '      lp_darwin_orc_abort(std::move(err), where);\n'
+        '}\n'
+        '/* Strip arm64e PACIA/PACIB bits before any indirect call inside arm64 JIT shaders\n'
+        ' * (e.g. fs_variant_linear2 calling elem->fetch, format unpack helpers, or coroutines):\n'
+        ' * xpaci strips signed C callbacks cleanly and passes unsigned JIT pointers unchanged. */\n'
+        'static inline void lp_darwin_strip_indirect_calls(LLVMModuleRef mod) {\n'
+        '   llvm::Module *M = llvm::unwrap(mod);\n'
+        '   if (!M)\n'
+        '      return;\n'
+        '   std::vector<llvm::CallBase *> indirect_calls;\n'
+        '   for (llvm::Function &F : *M) {\n'
+        '      for (llvm::BasicBlock &BB : F) {\n'
+        '         for (llvm::Instruction &I : BB) {\n'
+        '            if (auto *CB = llvm::dyn_cast<llvm::CallBase>(&I)) {\n'
+        '               if (!CB->getCalledFunction() && !CB->isInlineAsm())\n'
+        '                  indirect_calls.push_back(CB);\n'
+        '            }\n'
+        '         }\n'
+        '      }\n'
+        '   }\n'
+        '   for (llvm::CallBase *CB : indirect_calls) {\n'
+        '      llvm::Value *Callee = CB->getCalledOperand();\n'
+        '      if (!Callee || !Callee->getType()->isPointerTy())\n'
+        '         continue;\n'
+        '      llvm::IRBuilder<> B(CB);\n'
+        '      auto *AsmTy = llvm::FunctionType::get(Callee->getType(), {Callee->getType()}, false);\n'
+        '      auto *StripAsm = llvm::InlineAsm::get(AsmTy, "xpaci $0", "=r,0", false);\n'
+        '      llvm::Value *Stripped = B.CreateCall(AsmTy, StripAsm, {Callee});\n'
+        '      CB->setCalledOperand(Stripped);\n'
+        '   }\n'
         '}\n'
         '#endif\n'
         '/* else use old RTDyldObjectLinkingLayer (RuntimeDyld backend) */'
@@ -490,6 +533,20 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
     assert old_atexit in s, 'lp_bld_init_orc.cpp init_lpjit anchor missing'
     s = s.replace(old_atexit, new_atexit, 1)
 
+    old_mod_xform = (
+        '   lp_passmgr_dispose(mgr);\n'
+        '   return LLVMErrorSuccess;'
+    )
+    new_mod_xform = (
+        '   lp_passmgr_dispose(mgr);\n'
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '   lp_darwin_strip_indirect_calls(mod);\n'
+        '#endif\n'
+        '   return LLVMErrorSuccess;'
+    )
+    assert old_mod_xform in s, 'lp_bld_init_orc.cpp module_transform anchor missing'
+    s = s.replace(old_mod_xform, new_mod_xform, 1)
+
     old_lljit_ctor = (
         '   tm_unique = ExitOnErr(JTMB.createTargetMachine());\n'
         '   tm = wrap(tm_unique.get());\n'
@@ -565,7 +622,9 @@ def patch_mesa_for_darwin_arm64e_lavapipe(mesa_dir: Path):
 
     old_mattrs = '   lp_build_fill_mattrs(MAttrs);'
     new_mattrs = (
-        '#if !(defined(__APPLE__) && defined(__aarch64__))\n'
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '   MAttrs.push_back("+pauth");\n'
+        '#else\n'
         '   lp_build_fill_mattrs(MAttrs);\n'
         '#endif'
     )

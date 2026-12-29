@@ -551,7 +551,7 @@ index 51fdc9d..b4aaee2 100644
  #else
  #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_POSTED_COMBINED_REORDERED
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
-index c61d7c2..5116d74 100644
+index c61d7c2..096fa26 100644
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
 @@ -1629,6 +1629,20 @@ handle_user_breakpoint(arm_saved_state_t *state, uint64_t esr __unused)
@@ -575,7 +575,7 @@ index c61d7c2..5116d74 100644
  	exception_triage(exception, codes, numcodes);
  	__builtin_unreachable();
  }
-@@ -2239,6 +2253,20 @@ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr
+@@ -2239,6 +2253,39 @@ handle_user_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr
  	}
  #endif /* HAS_MTE */
  
@@ -584,19 +584,38 @@ index c61d7c2..5116d74 100644
 +		if (abt_diag_logged < 32) {
 +			abt_diag_logged++;
 +			proc_t p = current_proc();
++			uint64_t upc = get_saved_state_pc(state);
++			uint64_t ulr = get_saved_state_lr(state);
++			uint32_t ins[4] = {0, 0, 0, 0};
++			uint32_t lr_ins = 0;
++			if (upc >= 16 && (upc & 3ULL) == 0 && upc < 0x800000000000ULL) {
++				(void)copyin((user_addr_t)(upc - 8), ins, sizeof(ins));
++			}
++			if (ulr >= 8 && (ulr & 3ULL) == 0 && ulr < 0x800000000000ULL) {
++				(void)copyin((user_addr_t)(ulr - 4), &lr_ins, sizeof(lr_ins));
++			}
 +			printf("FAULT_DIAG[%s:%d]: abort exc=0x%x code=0x%llx far=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx esr=0x%llx\n",
 +			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
 +			    exc, (unsigned long long)codes[0], (unsigned long long)codes[1],
-+			    (unsigned long long)get_saved_state_pc(state),
-+			    (unsigned long long)get_saved_state_lr(state),
++			    (unsigned long long)upc, (unsigned long long)ulr,
 +			    (unsigned long long)get_saved_state_sp(state),
 +			    (unsigned long long)esr);
++			printf("FAULT_INS[%s:%d]: pc_ins=[%08x %08x *%08x %08x] lr_ins=%08x x0=0x%llx x1=0x%llx x8=0x%llx x9=0x%llx x19=0x%llx x20=0x%llx x21=0x%llx\n",
++			    p ? proc_best_name(p) : "?", p ? proc_pid(p) : -1,
++			    ins[0], ins[1], ins[2], ins[3], lr_ins,
++			    (unsigned long long)get_saved_state_reg(state, 0),
++			    (unsigned long long)get_saved_state_reg(state, 1),
++			    (unsigned long long)get_saved_state_reg(state, 8),
++			    (unsigned long long)get_saved_state_reg(state, 9),
++			    (unsigned long long)get_saved_state_reg(state, 19),
++			    (unsigned long long)get_saved_state_reg(state, 20),
++			    (unsigned long long)get_saved_state_reg(state, 21));
 +		}
 +	}
  	exception_triage(exc, codes, numcodes);
  	__builtin_unreachable();
  }
-@@ -2934,6 +2962,21 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2934,6 +2981,21 @@ handle_msr_trap(arm_saved_state_t *state, uint64_t esr)
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
