@@ -12,19 +12,9 @@
     };
 };
 
-// Start with single boot CPU (cpu0) for initial IOKit bring-up;
-// secondary CPUs arrive at EL2 with HCR_EL2.TSC=1 and will be enabled next.
-&cpu1  { status = "disabled"; };
-&cpu2  { status = "disabled"; };
-&cpu3  { status = "disabled"; };
-&cpu4  { status = "disabled"; };
-&cpu5  { status = "disabled"; };
-&cpu6  { status = "disabled"; };
-&cpu7  { status = "disabled"; };
-&cpu8  { status = "disabled"; };
-&cpu9  { status = "disabled"; };
-&cpu10 { status = "disabled"; };
-&cpu11 { status = "disabled"; };
+// All 12 CPUs enabled (4x A510 E + 8x TaiShan V120 P threads). Secondary cores arrive from
+// PSCI CPU_ON at EL2; soc patch kirin9000c-secondary-el2-drop.patch drops them to EL1 in
+// XNU's reset_vector. Boot-arg cpus=1 falls back to the boot core only.
 
 // Enable USB DWC3 controller for external keyboard/mouse and USB root testing in later stages.
 &usb_dwc3 {

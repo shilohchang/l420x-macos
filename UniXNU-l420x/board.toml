@@ -91,6 +91,9 @@ kernel_args = [
   "vsync=60",
   "vsync-fixed=1",
   "usb=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  "armcpu-edge=1",
   "debug=0x14e",
   "keepsyms=1",
 ]

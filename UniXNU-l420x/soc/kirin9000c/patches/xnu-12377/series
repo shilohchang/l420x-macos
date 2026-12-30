@@ -1,1 +1,2 @@
-# Kirin 9000C XNU-12377 patch series (empty during initial bring-up)
+# Kirin 9000C XNU-12377 patch series
+kirin9000c-secondary-el2-drop.patch

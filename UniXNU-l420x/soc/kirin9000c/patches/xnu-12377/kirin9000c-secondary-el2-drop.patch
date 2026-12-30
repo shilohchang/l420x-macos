@@ -1,0 +1,68 @@
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 7e8b378..e48381b 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -127,6 +127,63 @@ LEXT(LowResetVectorBase)
+ 	.align	7
+ 	.globl EXT(reset_vector)
+ LEXT(reset_vector)
++#if defined(BCM2837)
++	/*
++	 * Kirin 9000C (L420x): TF-A PSCI CPU_ON/CPU_SUSPEND bring the core back at
++	 * EL2 with the MMU off.  Drop to EL1h the same way DarwinBoot drops the boot
++	 * core, so the reset path below and start_cpu run at EL1.  No-op at EL1.
++	 */
++	mrs		x9, CurrentEL
++	cmp		x9, #8
++	b.ne	Lreset_el1_ready
++	msr		DAIFSet, #(DAIFSC_ALL)
++	mrs		x9, SCTLR_EL2
++	bic		x9, x9, #1			// M
++	bic		x9, x9, #4			// C
++	bic		x9, x9, #0x1000		// I
++	msr		SCTLR_EL2, x9
++	isb
++	mrs		x9, MIDR_EL1			// EL1 must see this core's real IDs
++	msr		VPIDR_EL2, x9
++	mrs		x9, MPIDR_EL1
++	msr		VMPIDR_EL2, x9
++	mov		x9, #(1 << 31)			// RW: AArch64 EL1
++	orr		x9, x9, #(1 << 40)		// APK
++	orr		x9, x9, #(1 << 41)		// API: arm64e PAC must not trap to EL2
++	msr		HCR_EL2, x9
++	isb
++	mrs		x9, CNTHCTL_EL2
++	orr		x9, x9, #3			// EL1PCTEN | EL1PCEN
++	msr		CNTHCTL_EL2, x9
++	msr		CNTVOFF_EL2, xzr		// same virtual counter as the boot core
++	msr		CNTHP_CTL_EL2, xzr
++	mrs		x9, S3_4_C12_C9_5		// ICC_SRE_EL2: SRE | Enable (EL1 may use ICC_*)
++	orr		x9, x9, #0xf
++	msr		S3_4_C12_C9_5, x9
++	isb
++	msr		S3_4_C12_C11_0, xzr		// ICH_HCR_EL2 = 0
++	mov		x9, #0x33ff			// CPTR_EL2: no FP/SIMD trap
++	msr		CPTR_EL2, x9
++	msr		MDCR_EL2, xzr
++	msr		HSTR_EL2, xzr
++	msr		VTTBR_EL2, xzr
++	movz	x9, #0x0800			// SCTLR_EL1: RES1 bits, MMU/caches off
++	movk	x9, #0x30d0, lsl #16
++	msr		SCTLR_EL1, x9
++	isb
++	tlbi	alle2
++	tlbi	alle1
++	ic		iallu
++	dsb		sy
++	isb
++	mov		x9, #0x3c5			// EL1h, DAIF masked
++	msr		SPSR_EL2, x9
++	adr		x9, Lreset_el1_ready
++	msr		ELR_EL2, x9
++	isb
++	eret
++Lreset_el1_ready:
++#endif /* BCM2837 */
+ 	// Preserve x0 for start_first_cpu, if called
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
