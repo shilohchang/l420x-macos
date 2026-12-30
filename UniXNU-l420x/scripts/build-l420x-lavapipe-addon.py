@@ -1025,6 +1025,156 @@ def audit_dylib_imports(dylib: Path):
         f'(exports={sorted(exported)}, 0 llvm weak-coalesce imports, 0 non-weak flat imports).')
 
 
+L420X_PLUGIN_DIAG = r'''
+/* l420x-diag: render-server crash/exit reporter. Streams over the GPU marker channel (kernel log lines
+ * "l420x-gpu: [WindowServer] ..."): fatal signal + backtrace (image+offset), abort/crash annotations
+ * (__crash_info message/message2 of every image), uncaught NSException, exit() caller, and stderr lines. */
+#include <signal.h>
+#include <execinfo.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+static Gpu *gL420xDiagGpu;
+static volatile int gL420xDiagLines;
+static int gL420xDiagStderr = -1;
+static void l420xDiagLine(const char *text) {
+    if (!gL420xDiagGpu || !text || gL420xDiagLines >= 160) return;
+    gL420xDiagLines = gL420xDiagLines + 1;
+    char buf[64];
+    size_t n = 0;
+    for (const char *p = text; *p && n < 62; ++p) {
+        const unsigned char c = (unsigned char)*p;
+        buf[n++] = (c >= 0x20 && c < 0x7f) ? (char)c : ' ';
+    }
+    buf[n] = 0;
+    if (n) streamText(*gL420xDiagGpu, buf);
+}
+static void l420xDiagLong(const char *tag, const char *text) {
+    if (!text) return;
+    char line[64];
+    const size_t length = strlen(text);
+    for (size_t at = 0, part = 0; at < length && part < 6; at += 54, ++part) {
+        snprintf(line, sizeof line, "%s%u %.54s", tag, (unsigned)part, text + at);
+        l420xDiagLine(line);
+    }
+}
+static void l420xDiagBacktrace(const char *tag) {
+    void *frames[40];
+    const int count = backtrace(frames, 40);
+    char line[96];
+    for (int i = 1; i < count; ++i) {
+        void *pc = ptrauth_strip(frames[i], ptrauth_key_return_address);
+        Dl_info info = {};
+        if (dladdr(pc, &info) && info.dli_fname) {
+            const char *base = strrchr(info.dli_fname, '/');
+            base = base ? base + 1 : info.dli_fname;
+            snprintf(line, sizeof line, "%s%d %.18s+%lx %.24s", tag, i, base,
+                     (unsigned long)((uintptr_t)pc - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "");
+        } else {
+            snprintf(line, sizeof line, "%s%d %p", tag, i, pc);
+        }
+        l420xDiagLine(line);
+    }
+}
+static void l420xDiagAnnotations() {
+    const uint32_t images = _dyld_image_count();
+    for (uint32_t i = 0; i < images; ++i) {
+        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!header) continue;
+        unsigned long size = 0;
+        const uint8_t *section = getsectiondata(header, "__DATA", "__crash_info", &size);
+        if (!section || size < 40) continue;
+        const uint64_t version = *(const uint64_t *)section;
+        const char *message = *(const char *const *)(section + 8);
+        const char *message2 = *(const char *const *)(section + 32);
+        if (version == 0 || (!message && !message2)) continue;
+        const char *name = _dyld_get_image_name(i);
+        const char *base = name ? strrchr(name, '/') : nullptr;
+        char line[64];
+        snprintf(line, sizeof line, "crashinfo %.40s", base ? base + 1 : (name ? name : "?"));
+        l420xDiagLine(line);
+        if (message) l420xDiagLong("msg", message);
+        if (message2) l420xDiagLong("msg2-", message2);
+    }
+}
+static void l420xDiagSignal(int sig, siginfo_t *info, void *) {
+    char line[64];
+    snprintf(line, sizeof line, "FATAL SIG%d code=%d addr=%p", sig, info ? info->si_code : 0, info ? info->si_addr : nullptr);
+    l420xDiagLine(line);
+    l420xDiagAnnotations();
+    l420xDiagBacktrace("bt");
+    usleep(600000);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void *l420xDiagStderrPump(void *arg) {
+    pthread_setname_np("l420x-diag-stderr");
+    const int fd = (int)(intptr_t)arg;
+    char chunk[512], line[256];
+    size_t used = 0;
+    for (;;) {
+        const ssize_t got = read(fd, chunk, sizeof chunk);
+        if (got <= 0) break;
+        if (gL420xDiagStderr >= 0) (void)!write(gL420xDiagStderr, chunk, (size_t)got);
+        for (ssize_t i = 0; i < got; ++i) {
+            if (chunk[i] == '\n' || used + 1 >= sizeof line) {
+                line[used] = 0;
+                if (used) l420xDiagLong("err", line);
+                used = 0;
+                if (chunk[i] == '\n') continue;
+            }
+            line[used++] = chunk[i];
+        }
+    }
+    return nullptr;
+}
+static void l420xDiagInstall(Gpu *gpu) {
+    static bool installed;
+    if (installed || !gpu) return;
+    installed = true;
+    gL420xDiagGpu = gpu;
+    struct sigaction action = {};
+    action.sa_sigaction = l420xDiagSignal;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    const int signals[] = {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE};
+    for (int s : signals) sigaction(s, &action, nullptr);
+    atexit([] {
+        l420xDiagLine("exit() called");
+        l420xDiagAnnotations();
+        l420xDiagBacktrace("ex");
+        usleep(400000);
+    });
+    int fds[2];
+    if (!pipe(fds)) {
+        gL420xDiagStderr = dup(2);
+        dup2(fds[1], 2);
+        close(fds[1]);
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_t thread;
+        pthread_create(&thread, &attr, l420xDiagStderrPump, (void *)(intptr_t)fds[0]);
+        pthread_attr_destroy(&attr);
+    }
+    l420xDiagLine("diag armed");
+}
+'''
+
+
+def patch_plugin_crash_diag(plugin: Path):
+    s = plugin.read_text()
+    if 'l420x-diag' in s:
+        return
+    anchor = 'static unsigned gClientPort;\n'
+    mark = '        gpu->mark(0x6800);\n'
+    assert s.count(anchor) == 1, 'plugin gClientPort anchor missing'
+    assert s.count(mark) == 1, 'plugin mark(0x6800) anchor missing'
+    s = s.replace(anchor, L420X_PLUGIN_DIAG + anchor, 1)
+    s = s.replace(mark, mark + '        l420xDiagInstall(gpu);\n', 1)
+    plugin.write_text(s)
+    log('Patched NativeAdrenoMetalPlugin.mm with l420x render-server crash/exit reporter.')
+
+
 def verified_cdhash(path: Path) -> str:
     run(['codesign', '--verify', '--strict', path])
     detail = subprocess.run(['codesign', '--display', '--verbose=4', str(path)],
@@ -1095,6 +1245,8 @@ def main():
             sc_txt = sc_txt.replace("import argparse\n", "import argparse\nimport os\n", 1)
             sc_txt = sc_txt.replace("'--pagesize', '4096'", "'--pagesize', os.environ.get('UNIXNU_PAGE_SIZE', '16384')")
             sc_builder.write_text(sc_txt)
+
+    patch_plugin_crash_diag(uni / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm')
 
     # 4. Build arm64e NativeAdrenoMetal.bundle (metal2vulkan Rust bridge + PAC rewrite + lavapipe dylib)
     run([sys.executable, uni / 'scripts/build-adreno-metal-plugin.py',
