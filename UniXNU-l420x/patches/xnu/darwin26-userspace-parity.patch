@@ -107,7 +107,7 @@ index 91baa18..187f17a 100644
  	extern int sheng_boot_watchdog_policy(void *, uint64_t);
  	boot_progress_stage("temporary watchdog launch policy enter");
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
-index 98380e1..a29d59d 100644
+index 98380e1..82e523e 100644
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
 @@ -2065,6 +2065,25 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
@@ -118,7 +118,7 @@ index 98380e1..a29d59d 100644
 +		int exit_sig = WTERMSIG(rv);
 +		bool core_or_cs = (exit_sig != 0 && hassigprop(exit_sig, SA_CORE)) ||
 +		    ((proc_getcsflags(p) & CS_KILLED) != 0);
-+		bool key_gui = (rv != 0) && (!strncmp(p->p_name, "WindowServer", 12) ||
++		bool key_gui = (!strncmp(p->p_name, "WindowServer", 12) ||
 +		    !strncmp(p->p_name, "loginwindow", 11) ||
 +		    !strncmp(p->p_name, "SecurityAgent", 13));
 +		static volatile int exit_diag_logged = 0;

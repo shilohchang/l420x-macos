@@ -196,14 +196,14 @@ KirinSoftAccelerator::newUserClient(task_t, void *, UInt32 type, OSDictionary *,
 					thread_call_enter_delayed(gTextFlushCall, deadline);
 				}
 			}
-		} else if ((val >= 0x6700u && val <= 0x6effu) && OSIncrementAtomic(&logged_marks) < 64) {
+		} else if ((val >= 0x6700u && val <= 0x6effu) && OSIncrementAtomic(&logged_marks) < 1024) {
 			char proc[20] = {};
 			proc_selfname(proc, sizeof(proc));
 			IOLog("l420x-gpu: [%s] mark 0x%04x\n", proc, val);
 		}
 		return kIOReturnUnsupported;
 	}
-	if (OSIncrementAtomic(&logged_opens) < 24) {
+	if (OSIncrementAtomic(&logged_opens) < 256) {
 		char proc[20] = {};
 		proc_selfname(proc, sizeof(proc));
 		IOLog("l420x-gpu: [%s] open type %#x -> kIOReturnUnsupported (CPU scanout active)\n", proc, (unsigned)type);
