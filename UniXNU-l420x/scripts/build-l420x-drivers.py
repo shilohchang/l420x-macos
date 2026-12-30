@@ -353,6 +353,139 @@ public:
                '#endif')
     if old_pwr in disp_text:
         disp_text = disp_text.replace(old_pwr, new_pwr, 1)
+
+    # L420x performance patches (Write-Combining GOP + optional 1440x960->2880x1920 2x2 diff-blitter via fb-half-res=1):
+    # 1) Map GOP DRAM framebuffer with Write-Combining (Normal-NC) instead of Device-nGnRnE (kIOMapInhibitCache).
+    old_map = '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);'
+    new_map = (
+        '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapWriteCombineCache);\n'
+        '        if(!mapping)mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);'
+    )
+    require(old_map in disp_text, 'NativeLegacyDisplay.cpp GOP mapping anchor missing')
+    disp_text = disp_text.replace(old_map, new_map, 1)
+
+    # 2) Half-resolution logical display (fb-half-res=1): advertise 1440x960 to macOS (4x fewer llvmpipe pixels)
+    #    while keeping the 2880x1920 physical GOP bootMapping.
+    old_dim = (
+        '            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==video.v_width && height==video.v_height;'
+    )
+    new_dim = (
+        '            uint32_t dispW=(uint32_t)video.v_width, dispH=(uint32_t)video.v_height;\n'
+        '            unsigned halfRes=0; PE_parse_boot_argn("fb-half-res",&halfRes,sizeof(halfRes));\n'
+        '            if(halfRes==1 && dispW>=1600 && (dispW&1)==0 && (dispH&1)==0){dispW/=2;dispH/=2;}\n'
+        '            installBootDimensions(dispW,dispH);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==dispW && height==dispH;'
+    )
+    require(old_dim in disp_text, 'NativeLegacyDisplay.cpp installBootDimensions anchor missing')
+    disp_text = disp_text.replace(old_dim, new_dim, 1)
+
+    # 3) transferSwap(): allow 2x integer-scaled GOP scanout (video == 2*display) with 64-bit WC diff-blitter.
+    old_chk = (
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {'
+    )
+    new_chk = (
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           !((video.v_width==width && video.v_height==height) || (video.v_width==width*2 && video.v_height==height*2)) ||\n'
+        '           video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds((uint32_t)video.v_width,(uint32_t)video.v_height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {'
+    )
+    require(old_chk in disp_text, 'NativeLegacyDisplay.cpp transferSwap video check anchor missing')
+    disp_text = disp_text.replace(old_chk, new_chk, 1)
+
+    old_blit = '        if(!nativeFull) {\n'
+    new_blit = (
+        '        const bool scale2x=(video.v_width==width*2 && video.v_height==height*2);\n'
+        '        if(scale2x) {\n'
+        '            if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '            uint64_t stored=0;\n'
+        '            if(nativeFull && !half && (width&1)==0 && ((uintptr_t)bootMapping->getVirtualAddress()&7)==0 && (video.v_rowBytes&7)==0) {\n'
+        '                const uint64_t need=(uint64_t)width*height*4;\n'
+        '                if(!shadow && need<=(64ull<<20)){shadow=IOMallocAligned((vm_size_t)need,16384);if(shadow){shadowBytes=need;shadowValid=false;}}\n'
+        '                const bool useDiff=(shadow && shadowBytes>=need);\n'
+        '                const uintptr_t dstBase=(uintptr_t)bootMapping->getVirtualAddress();\n'
+        '                const uintptr_t srcBase=(uintptr_t)source->getVirtualAddress();\n'
+        '                const uint32_t words=width/2;\n'
+        '                for(uint32_t row=0;row<height;++row) {\n'
+        '                    const unsigned char *in=(const unsigned char *)(srcBase+(uint64_t)row*sourceStride);\n'
+        '                    volatile uint64_t *out0=(volatile uint64_t *)(dstBase+(uint64_t)(row*2)*video.v_rowBytes);\n'
+        '                    volatile uint64_t *out1=(volatile uint64_t *)(dstBase+(uint64_t)(row*2+1)*video.v_rowBytes);\n'
+        '                    uint64_t *old=useDiff?(uint64_t *)((unsigned char *)shadow+(uint64_t)row*width*4):nullptr;\n'
+        '                    uint32_t w=0;\n'
+        '                    for(;w+8<=words;w+=8) {\n'
+        '                        uint64_t v[8];\n'
+        '                        __builtin_memcpy(v,in+(uint64_t)w*8,64);\n'
+        '                        if(useDiff && shadowValid && !((v[0]^old[w])|(v[1]^old[w+1])|(v[2]^old[w+2])|(v[3]^old[w+3])|\n'
+        '                                                       (v[4]^old[w+4])|(v[5]^old[w+5])|(v[6]^old[w+6])|(v[7]^old[w+7]))) continue;\n'
+        '                        for(unsigned i=0;i<8;++i) {\n'
+        '                            const uint64_t q=v[i];\n'
+        '                            if(old)old[w+i]=q;\n'
+        '                            const uint32_t p0=(uint32_t)q, p1=(uint32_t)(q>>32);\n'
+        '                            const uint64_t d0=(uint64_t)p0|((uint64_t)p0<<32), d1=(uint64_t)p1|((uint64_t)p1<<32);\n'
+        '                            const uint32_t dx=(w+i)*2;\n'
+        '                            out0[dx]=d0; out0[dx+1]=d1; out1[dx]=d0; out1[dx+1]=d1;\n'
+        '                        }\n'
+        '                        stored+=256;\n'
+        '                    }\n'
+        '                    for(;w<words;++w) {\n'
+        '                        uint64_t q; __builtin_memcpy(&q,in+(uint64_t)w*8,8);\n'
+        '                        if(useDiff && shadowValid && q==old[w]) continue;\n'
+        '                        if(old)old[w]=q;\n'
+        '                        const uint32_t p0=(uint32_t)q, p1=(uint32_t)(q>>32);\n'
+        '                        const uint64_t d0=(uint64_t)p0|((uint64_t)p0<<32), d1=(uint64_t)p1|((uint64_t)p1<<32);\n'
+        '                        out0[w*2]=d0; out0[w*2+1]=d1; out1[w*2]=d0; out1[w*2+1]=d1;\n'
+        '                        stored+=32;\n'
+        '                    }\n'
+        '                }\n'
+        '                if(useDiff)shadowValid=true;\n'
+        '            } else {\n'
+        '                uint32_t dst2[4]={dstRect[0]*2,dstRect[1]*2,dstRect[2]*2,dstRect[3]*2};\n'
+        '                const int blitted=native_legacy_blit_scaled(\n'
+        '                    reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),video.v_rowBytes,(uint32_t)video.v_width,(uint32_t)video.v_height,\n'
+        '                    reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                    srcRect,dst2,half?1:0,half?halfTable():nullptr,0xff000000U);\n'
+        '                if(!blitted) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}\n'
+        '                shadowValid=false; stored=(uint64_t)video.v_width*video.v_height*4;\n'
+        '            }\n'
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,stored);}\n'
+        '            OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);\n'
+        '            native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n'
+        '            finishTransfer(request,false,mach_absolute_time());\n'
+        '            return;\n'
+        '        }\n'
+        '        if(!nativeFull) {\n'
+    )
+    require(disp_text.count(old_blit) == 1, 'NativeLegacyDisplay.cpp !nativeFull anchor missing/ambiguous')
+    disp_text = disp_text.replace(old_blit, new_blit, 1)
+
+    # 4) Blank fill: clear full physical GOP dimensions (video.v_width x video.v_height) even when fb-half-res=1.
+    old_blank = (
+        '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {'
+    )
+    new_blank = (
+        '                if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),blank.v_rowBytes,(uint32_t)blank.v_width,(uint32_t)blank.v_height,0xff000000U)) {'
+    )
+    if old_blank in disp_text:
+        disp_text = disp_text.replace(old_blank, new_blank, 1)
+    old_blank2 = (
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {'
+    )
+    new_blank2 = (
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,(uint32_t)blank.v_width,(uint32_t)blank.v_height,0xff000000U)) {'
+    )
+    if old_blank2 in disp_text:
+        disp_text = disp_text.replace(old_blank2, new_blank2, 1)
     disp_src.write_text(disp_text)
     disp_obj = out / 'NativeLegacyDisplay.o'
     compile_cpp(disp_src, disp_obj, ('-I', str(out), '-I', str(gop_dir)))

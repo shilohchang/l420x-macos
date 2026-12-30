@@ -1161,6 +1161,29 @@ static void l420xDiagInstall(Gpu *gpu) {
 '''
 
 
+def patch_plugin_l420x_perf(plugin: Path):
+    s = plugin.read_text()
+    if 'LP_NUM_THREADS' in s:
+        return
+    anchor = '        setenv("TU_DARWIN_SERVICE", "AGXAccelerator", 1);\n'
+    assert s.count(anchor) == 1, 'plugin TU_DARWIN_SERVICE anchor missing'
+    inject = (
+        '        // Kirin 9000C (4E A510 + 8P TaiShan V120): cap llvmpipe to 8 threads so all\n'
+        '        // rasterizer workers run on fast P-cores instead of stalling at the tile barrier\n'
+        '        // on slow A510 E-cores (override via boot-arg lp-threads=N).\n'
+        '        {\n'
+        '            char lpVal[16] = {};\n'
+        '            if (bootArgValue("lp-threads=", lpVal, sizeof lpVal) && lpVal[0])\n'
+        '                setenv("LP_NUM_THREADS", lpVal, 1);\n'
+        '            else\n'
+        '                setenv("LP_NUM_THREADS", "8", 0);\n'
+        '        }\n'
+    )
+    s = s.replace(anchor, inject + anchor, 1)
+    plugin.write_text(s)
+    log('Patched NativeAdrenoMetalPlugin.mm with Kirin 9000C LP_NUM_THREADS P-core cap (removed l420x-diag overhead).')
+
+
 def patch_plugin_crash_diag(plugin: Path):
     s = plugin.read_text()
     if 'l420x-diag' in s:
@@ -1246,7 +1269,7 @@ def main():
             sc_txt = sc_txt.replace("'--pagesize', '4096'", "'--pagesize', os.environ.get('UNIXNU_PAGE_SIZE', '16384')")
             sc_builder.write_text(sc_txt)
 
-    patch_plugin_crash_diag(uni / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm')
+    patch_plugin_l420x_perf(uni / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm')
 
     # 4. Build arm64e NativeAdrenoMetal.bundle (metal2vulkan Rust bridge + PAC rewrite + lavapipe dylib)
     run([sys.executable, uni / 'scripts/build-adreno-metal-plugin.py',
@@ -1302,6 +1325,10 @@ def main():
         (prefs / 'com.apple.WindowServer.plist').write_bytes(plistlib.dumps({
             'CAUseSWCursor': True,
         }, fmt=plistlib.FMT_XML))
+        (prefs / 'com.apple.universalaccess.plist').write_bytes(plistlib.dumps({
+            'reduceTransparency': True,
+            'reduceMotion': True,
+        }, fmt=plistlib.FMT_XML))
         (prefs / 'com.apple.airplay.plist').write_bytes(plistlib.dumps({
             'AVConfBasedMirroringSenderAllowAllDevices': False,
             'AVConfBasedMirroringReceiverAllowAllDevices': False,
@@ -1324,6 +1351,21 @@ def main():
             'ProgramArguments': ['/bin/sh', '-c',
                 '[ -f /private/var/db/.unixnu-spotlight-enable ] && exit 0; '
                 'for i in 1 2 3 4 5; do /usr/bin/mdutil -a -i off >/dev/null 2>&1 && exit 0; /bin/sleep 2; done; exit 0'],
+        }, fmt=plistlib.FMT_XML))
+        (jobs / 'org.unixnu.l420x-perf-prefs.plist').write_bytes(plistlib.dumps({
+            'Label': 'org.unixnu.l420x-perf-prefs',
+            'RunAtLoad': True,
+            'ProgramArguments': ['/bin/sh', '-c',
+                '/usr/bin/defaults write /Library/Preferences/com.apple.universalaccess reduceTransparency -bool true >/dev/null 2>&1 || true; '
+                '/usr/bin/defaults write /Library/Preferences/com.apple.universalaccess reduceMotion -bool true >/dev/null 2>&1 || true; '
+                'for d in /Users/*; do [ -d "$d/Library/Preferences" ] || continue; u=$(basename "$d"); [ "$u" = "Shared" ] && continue; '
+                'su - "$u" -c "/usr/bin/defaults write com.apple.universalaccess reduceTransparency -bool true; '
+                '/usr/bin/defaults write com.apple.universalaccess reduceMotion -bool true; '
+                '/usr/bin/defaults write com.apple.dock launchanim -bool false; '
+                '/usr/bin/defaults write com.apple.dock mineffect -string scale; '
+                '/usr/bin/defaults write com.apple.dock expose-animation-duration -float 0.0; '
+                '/usr/bin/defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false; '
+                '/usr/bin/defaults write NSGlobalDomain NSWindowResizeTime -float 0.001" >/dev/null 2>&1 || true; done; exit 0'],
         }, fmt=plistlib.FMT_XML))
         (jobs / 'org.unixnu.securetoken-disable.plist').write_bytes(plistlib.dumps({
             'Label': 'org.unixnu.securetoken-disable',

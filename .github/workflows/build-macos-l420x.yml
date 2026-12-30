@@ -262,11 +262,20 @@ jobs:
 
           [[entry]]
           id = "macos"
-          title = "Boot macOS 27.3 Desktop (12 cores, L420x)"
+          title = "Boot macOS 27.3 Desktop (12 cores, Fast 1440x960)"
           type = "xnu"
           path = "Payloads/kernel.macho"
           initrd = "Payloads/scratch-data.img"
-          args = "-v vc-text=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 smp=1 armcpu-self-ipi=1 armcpu-edge=1 debug=0x14e keepsyms=1"
+          args = "-v vc-text=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=1 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 fb-half-res=1 fb-diff=1 wallpaper-freeze=1 lp-threads=8 ca-triple-buffer=0 vsync=30 vsync-fixed=1 usb=1 smp=1 armcpu-self-ipi=1 armcpu-edge=1 debug=0x14e keepsyms=1"
+          enabled = true
+
+          [[entry]]
+          id = "macos-native"
+          title = "Boot macOS 27.3 Desktop (12 cores, Native 2880x1920)"
+          type = "xnu"
+          path = "Payloads/kernel.macho"
+          initrd = "Payloads/scratch-data.img"
+          args = "-v vc-text=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 fb-half-res=0 fb-diff=1 wallpaper-freeze=1 lp-threads=8 ca-triple-buffer=0 vsync=30 vsync-fixed=1 usb=1 smp=1 armcpu-self-ipi=1 armcpu-edge=1 debug=0x14e keepsyms=1"
           enabled = true
 
           [[entry]]
@@ -275,7 +284,7 @@ jobs:
           type = "xnu"
           path = "Payloads/kernel.macho"
           initrd = "Payloads/scratch-data.img"
-          args = "-v vc-text=1 keep-vc-text=1 exec-log=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=2 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 ca-triple-buffer=1 vsync=60 vsync-fixed=1 usb=1 smp=1 armcpu-self-ipi=1 armcpu-edge=1 debug=0x14e keepsyms=1"
+          args = "-v vc-text=1 keep-vc-text=1 exec-log=1 allow-anon-jit=1 disable-watchdogd=1 owner-dataprotect=1 soft-gpu=1 ci-mps=0 ca-free-wakeup=1 serial=3 timebase-hz=24000000 kt_fixed_zones=120 -no_slto_panic use_contiguous_hint=0 vm_compression_limit=163840 acm_fastsim=1 aks=1 aks-sls=3 aks-data-identity=2 aks-keybag=1 no-lc=1 apfs-boot-shim=1 gpu-addon=1 ethernet=1 offline-key-events=1 offline-mobile-graphics-load=1 offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-unit-scale=1 offline-legacy-pm=1 offline-legacy-validate=1 offline-legacy-transfer=1 offline-legacy-cpu-present=1 gop-timed-present=1 fb-bgra=1 fb-half-res=1 fb-diff=1 wallpaper-freeze=1 lp-threads=8 ca-triple-buffer=0 vsync=30 vsync-fixed=1 usb=1 smp=1 armcpu-self-ipi=1 armcpu-edge=1 debug=0x14e keepsyms=1"
           enabled = true
 
           [[entry]]
